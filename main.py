@@ -22,7 +22,6 @@ def copy_predicted_receipt(bot_dir: Path, output_dir: Path) -> Path:
     if not src.is_file():
         raise FileNotFoundError(f"Missing bind receipt file: {src}")
     output_dir.mkdir(parents=True, exist_ok=True)
-    os.chmod(output_dir, 0o755)
     dst = output_dir / "PREDICTED.json"
     shutil.copyfile(src, dst)
     os.chmod(dst, 0o644)
