@@ -1,0 +1,11 @@
+.env
+*.log
+*.bak
+__pycache__/
+*.pyc
+.pytest_cache/
+state/
+secrets/
+*.key
+*.pem
+transcripts.tar.gz
