@@ -129,17 +129,24 @@ def evaluate_exits(
         draw_from_peak = (meta.peak_price - px) / meta.peak_price
         age_min = (now_ts - meta.opened_ts) / 60.0
 
-        eff_stop = cfg.breakeven_stop_pct if (meta.tp1_done or best_ret >= cfg.breakeven_arm_pct) else -cfg.hard_stop_pct
+        is_trend = meta.engine == "trend_bull_pullback"
+        tp1_pct = cfg.trend_tp1_pct if is_trend else cfg.tp1_pct
+        tp2_pct = cfg.trend_tp2_pct if is_trend else cfg.tp2_pct
+        trail_arm = cfg.trend_trail_arm_pct if is_trend else cfg.trail_arm_pct
+        active_trail = trail_dist if split_profit_locked else (cfg.trend_trail_dist_pct if is_trend else cfg.trail_dist_pct)
+        hard_stop = cfg.trend_hard_stop_pct if is_trend else cfg.hard_stop_pct
+
+        eff_stop = cfg.breakeven_stop_pct if (meta.tp1_done or best_ret >= cfg.breakeven_arm_pct) else -hard_stop
 
         if ret <= eff_stop:
             actions.append(TradeAction(symbol=sym, side="sell", reason="stop_loss", sell_fraction=1.0))
-        elif ret >= cfg.tp2_pct:
+        elif ret >= tp2_pct:
             actions.append(TradeAction(symbol=sym, side="sell", reason="take_profit_full", sell_fraction=1.0))
-        elif best_ret >= cfg.trail_arm_pct and draw_from_peak >= trail_dist:
+        elif best_ret >= trail_arm and draw_from_peak >= active_trail:
             actions.append(TradeAction(symbol=sym, side="sell", reason="trailing_lock", sell_fraction=1.0))
         elif age_min >= cfg.max_hold_minutes:
             actions.append(TradeAction(symbol=sym, side="sell", reason="time_stop", sell_fraction=1.0))
-        elif (not meta.tp1_done) and ret >= cfg.tp1_pct:
+        elif (not meta.tp1_done) and ret >= tp1_pct:
             actions.append(
                 TradeAction(
                     symbol=sym,
@@ -182,15 +189,20 @@ def evaluate_entries(
     btc_r1h = btc_closes[-1] / btc_closes[-61] - 1.0
     eth_r1h = eth_closes[-1] / eth_closes[-61] - 1.0
 
-    # Cross-sectional 6h returns across Catch-Up universe
+    # Cross-sectional 4h and 6h returns across active universe
+    r4h_map: dict[str, float] = {}
     r6h_map: dict[str, float] = {}
     for sym in CATCHUP_SYMBOLS:
         cs = candles_by_sym.get(sym, [])
+        if len(cs) >= 245 and cs[-241].close > 0.0:
+            r4h_map[sym] = cs[-1].close / cs[-241].close - 1.0
         if len(cs) >= 365 and cs[-361].close > 0.0:
             r6h_map[sym] = cs[-1].close / cs[-361].close - 1.0
 
+    up_4h_frac = (sum(1 for v in r4h_map.values() if v > 0.0) / len(r4h_map)) if r4h_map else 0.0
     up_6h_frac = (sum(1 for v in r6h_map.values() if v > 0.0) / len(r6h_map)) if r6h_map else 0.0
     med_6h = sorted(r6h_map.values())[len(r6h_map) // 2] if r6h_map else 0.0
+    btc_r4h = r4h_map.get("BTC-USD", 0.0)
 
     split_locked = split_return >= cfg.split_profit_lock_ret
     pos_frac = cfg.locked_pos_frac if split_locked else cfg.base_pos_frac
@@ -217,8 +229,10 @@ def evaluate_entries(
         if px <= 0.0 or closes[-16] <= 0.0 or closes[-6] <= 0.0:
             continue
 
+        ema1h = compute_ema(closes[-180:], 60)[-1]
         ema4h = compute_ema(closes[-480:], 240)[-1]
         ema12h = compute_ema(closes[-720:], 720)[-1]
+        dev1 = (px - ema1h) / ema1h if ema1h > 0.0 else 0.0
         dev4 = (px - ema4h) / ema4h if ema4h > 0.0 else 0.0
         r15m = px / closes[-16] - 1.0
         r5m = px / closes[-6] - 1.0
@@ -251,6 +265,21 @@ def evaluate_entries(
                 and px > ema12h * cfg.catchup_ema12h_floor
             ):
                 candidates.append((gap + r15m, "xs_laggard_catchup", sym))
+                continue
+
+        # Engine 3: Bull-Regime Trend Pullback
+        if (
+            sym in r4h_map
+            and up_4h_frac >= cfg.trend_min_breadth_4h
+            and btc_r4h >= cfg.trend_min_btc_r4h
+            and btc_r1h >= cfg.trend_min_btc_r1h
+            and ema1h > ema4h
+            and r4h_map[sym] >= cfg.trend_min_asset_r4h
+            and cfg.trend_min_dev_1h <= dev1 <= cfg.trend_max_dev_1h
+            and r15m >= cfg.trend_min_r15m
+            and r5m >= cfg.trend_min_r5m
+        ):
+            candidates.append((r4h_map[sym] * 0.5 + r15m, "trend_bull_pullback", sym))
 
     candidates.sort(reverse=True)
     slots_left = cfg.max_positions - len(positions)

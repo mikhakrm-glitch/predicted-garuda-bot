@@ -66,6 +66,12 @@ CATCHUP_SYMBOLS: tuple[str, ...] = (
     "ADA-USD",
     "LINK-USD",
     "LTC-USD",
+    "AVAX-USD",
+    "NEAR-USD",
+    "SUI-USD",
+    "UNI-USD",
+    "ZEC-USD",
+    "HYPE-USD",
 )
 
 SYMBOL_TO_BINANCE: dict[str, str] = {
@@ -104,9 +110,24 @@ class StrategyConfig:
     # Engine 2: Cross-Sectional Laggard Catch-Up
     catchup_min_breadth_6h: float = 0.55
     catchup_min_btc_eth_1h: float = 0.0005
-    catchup_gap_6h: float = 0.0100
+    catchup_gap_6h: float = 0.0085
     catchup_ema12h_floor: float = 0.988
     catchup_min_r15m: float = 0.0015
+
+    # Engine 3: Bull-Regime Trend Pullback
+    trend_min_breadth_4h: float = 0.72
+    trend_min_btc_r4h: float = 0.0200
+    trend_min_btc_r1h: float = 0.0020
+    trend_min_asset_r4h: float = 0.0150
+    trend_min_dev_1h: float = -0.0080
+    trend_max_dev_1h: float = 0.0060
+    trend_min_r15m: float = 0.0008
+    trend_min_r5m: float = 0.0004
+    trend_tp1_pct: float = 0.0110
+    trend_tp2_pct: float = 0.0250
+    trend_trail_arm_pct: float = 0.0085
+    trend_trail_dist_pct: float = 0.0038
+    trend_hard_stop_pct: float = 0.0090
 
     # Exits & risk controls
     tp1_pct: float = 0.0095

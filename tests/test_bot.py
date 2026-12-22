@@ -181,6 +181,36 @@ class TestGarudaBot(unittest.TestCase):
         )
         self.assertTrue(any(a.symbol == "ADA-USD" and a.engine == "xs_laggard_catchup" for a in acts))
 
+    def test_trend_bull_pullback_entry_signal(self) -> None:
+        cfg = StrategyConfig()
+        # Broad bull rally (+3.5% over 4h across >= 75% of symbols) followed by mild pullback & 16m bounce
+        rally = [100.0] * 480 + [100.0 * (1.0 + 0.00015 * i) for i in range(1, 271)]
+        pre = [100.0] * 480 + [100.0 * (1.0 + 0.00015 * i) for i in range(1, 245)]
+        dip = [pre[-1] * (1.0 - 0.0005 * i) for i in range(1, 11)]
+        bounce = [dip[-1] * (1.0 + 0.0002 * i) for i in range(1, 17)]
+        sol_rally = pre + dip + bounce  # 480 + 244 + 10 + 16 = 750
+        btc_rally = [50000.0] * 480 + [50000.0 * (1.0 + 0.00016 * i) for i in range(1, 271)]
+        eth_rally = [1500.0] * 480 + [1500.0 * (1.0 + 0.00015 * i) for i in range(1, 271)]
+
+        candles = {sym: _make_candles(rally) for sym in CATCHUP_SYMBOLS}
+        candles["BTC-USD"] = _make_candles(btc_rally)
+        candles["ETH-USD"] = _make_candles(eth_rally)
+        candles["SOL-USD"] = _make_candles(sol_rally)
+
+        now_utc = datetime(2026, 12, 22, 22, 45, 0, tzinfo=timezone.utc)
+        acts = evaluate_entries(
+            candles_by_sym=candles,
+            positions={},
+            last_exit_ts={},
+            equity=100000.0,
+            cash=100000.0,
+            now_utc=now_utc,
+            split_return=0.0,
+            drawdown_paused_until_ts=0.0,
+            cfg=cfg,
+        )
+        self.assertTrue(any(a.symbol == "SOL-USD" and a.engine == "trend_bull_pullback" for a in acts))
+
     def test_volume_cap_fallback_buy_and_sell(self) -> None:
         from bot.market_data import MarketDataClient
         from bot.trader import BotStateStore, LiveTrader
