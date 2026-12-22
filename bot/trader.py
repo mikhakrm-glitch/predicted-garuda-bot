@@ -22,6 +22,7 @@ from .config import (
 from .market_data import Candle, MarketDataClient
 from .predicted_client import (
     PredictedClient,
+    VolumeCapError,
     make_client_order_id,
     split_notional_slices,
     split_qty_slices,
@@ -160,14 +161,30 @@ class LiveTrader:
         log("Micro calibration completed.")
 
     def _submit_sliced_buy(self, sym: str, target_notional: float, equity: float, engine: str, px: float, now_ts: float) -> None:
-        cap = equity * self.cfg.order_size_cap_frac
+        cap = min(equity * self.cfg.order_size_cap_frac, self.cfg.max_tranche_notional_usd)
         slices = split_notional_slices(target_notional, cap, min_slice_notional=50.0)
+        filled_any = False
         for chunk in slices:
             cid = self.state.next_cid(self.commit8)
-            resp = self.client.place_market_buy(sym, chunk, cid)
-            log(f"BUY {sym} ${chunk:.2f} engine={engine} cid={cid} status={resp.get('order', {}).get('status')}")
+            try:
+                resp = self.client.place_market_buy(sym, chunk, cid)
+                log(f"BUY {sym} ${chunk:.2f} engine={engine} cid={cid} status={resp.get('order', {}).get('status')}")
+                filled_any = True
+            except VolumeCapError as exc:
+                if exc.max_qty is None or exc.max_qty <= 0.0:
+                    log(f"BUY {sym} skipped on volume_cap (max_qty unavailable)")
+                    break
+                clamped_notional = round(exc.max_qty * px * 0.90, 2)
+                if clamped_notional < 100.0:
+                    log(f"BUY {sym} skipped on volume_cap (max_qty={exc.max_qty} -> ${clamped_notional:.2f} too small)")
+                    break
+                retry_cid = self.state.next_cid(self.commit8)
+                resp = self.client.place_market_buy(sym, clamped_notional, retry_cid)
+                log(f"BUY {sym} ${clamped_notional:.2f} (volume_cap clamped) engine={engine} cid={retry_cid} status={resp.get('order', {}).get('status')}")
+                filled_any = True
+                break
             time.sleep(0.5)
-        if slices:
+        if filled_any:
             self.state.tracked[sym] = TrackedPosition(
                 symbol=sym,
                 entry_price=px,
@@ -182,17 +199,31 @@ class LiveTrader:
         target_qty = total_qty if sell_frac >= 0.999 else round(total_qty * sell_frac, 8)
         if target_qty <= 0.0:
             return
-        cap = equity * self.cfg.order_size_cap_frac
+        cap = min(equity * self.cfg.order_size_cap_frac, self.cfg.max_tranche_notional_usd)
         slices = split_qty_slices(target_qty, px, cap)
+        remaining_qty = target_qty
         for chunk_qty in slices:
             cid = self.state.next_cid(self.commit8)
-            resp = self.client.place_market_sell(sym, chunk_qty, cid)
-            log(f"SELL {sym} qty={chunk_qty:.8f} reason={reason} cid={cid} status={resp.get('order', {}).get('status')}")
+            try:
+                resp = self.client.place_market_sell(sym, chunk_qty, cid)
+                log(f"SELL {sym} qty={chunk_qty:.8f} reason={reason} cid={cid} status={resp.get('order', {}).get('status')}")
+                remaining_qty = max(0.0, remaining_qty - chunk_qty)
+            except VolumeCapError as exc:
+                if exc.max_qty is None or exc.max_qty <= 0.0:
+                    raise
+                clamped_qty = round(min(remaining_qty, exc.max_qty * 0.90), 8)
+                if clamped_qty <= 0.0:
+                    break
+                retry_cid = self.state.next_cid(self.commit8)
+                resp = self.client.place_market_sell(sym, clamped_qty, retry_cid)
+                log(f"SELL {sym} qty={clamped_qty:.8f} (volume_cap clamped) reason={reason} cid={retry_cid} status={resp.get('order', {}).get('status')}")
+                remaining_qty = max(0.0, remaining_qty - clamped_qty)
+                break
             time.sleep(0.5)
-        if sell_frac >= 0.999:
+        if sell_frac >= 0.999 and remaining_qty <= target_qty * 0.05:
             self.state.tracked.pop(sym, None)
             self.state.last_exit_ts[sym] = now_ts
-        elif sym in self.state.tracked:
+        elif sell_frac < 0.999 and sym in self.state.tracked:
             self.state.tracked[sym].tp1_done = True
         self.state.save()
 

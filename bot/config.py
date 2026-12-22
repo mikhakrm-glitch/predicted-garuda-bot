@@ -86,6 +86,7 @@ class StrategyConfig:
     base_pos_frac: float = 0.16
     locked_pos_frac: float = 0.08
     order_size_cap_frac: float = 0.245  # Strictly below 25% cap; slices larger orders
+    max_tranche_notional_usd: float = 6000.0  # Keep slices under Kraken 1m volume_cap
     min_order_notional_usd: float = 500.0
     cash_reserve_frac: float = 0.15
 

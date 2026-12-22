@@ -18,6 +18,14 @@ TAG_RE = re.compile(r"^mf1\.[0-9a-f]{8}\.[1-9][0-9]*$")
 USER_AGENT = "GarudaAlphaQuant/1.0"
 
 
+class VolumeCapError(RuntimeError):
+    """Raised when predicted.gg refuses an order due to 1-minute Kraken volume_cap."""
+
+    def __init__(self, message: str, max_qty: float | None = None) -> None:
+        super().__init__(message)
+        self.max_qty = max_qty
+
+
 @dataclass(frozen=True)
 class PositionSnapshot:
     """Open position on predicted.gg."""
@@ -111,6 +119,16 @@ class PredictedClient:
                     return json.loads(raw) if raw else {}
             except HTTPError as exc:
                 body = exc.read().decode("utf-8", errors="replace")
+                if exc.code == 422:
+                    try:
+                        err_doc = json.loads(body)
+                        details = err_doc.get("details") if isinstance(err_doc, dict) else None
+                        if isinstance(details, dict) and details.get("reason") == "volume_cap":
+                            raw_max = details.get("max_qty")
+                            max_qty = float(raw_max) if raw_max is not None else None
+                            raise VolumeCapError(f"HTTP 422 {path}: {body[:400]}", max_qty=max_qty) from exc
+                    except ValueError:
+                        pass
                 if exc.code in (429, 500, 502, 503, 504) and attempt + 1 < retries:
                     time.sleep(1.0 * (attempt + 1))
                     last_err = RuntimeError(f"HTTP {exc.code} {path}: {body[:300]}")

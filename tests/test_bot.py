@@ -26,6 +26,7 @@ from bot.config import (
 )
 from bot.market_data import Candle
 from bot.predicted_client import (
+    VolumeCapError,
     make_client_order_id,
     split_notional_slices,
     split_qty_slices,
@@ -179,6 +180,47 @@ class TestGarudaBot(unittest.TestCase):
             cfg=cfg,
         )
         self.assertTrue(any(a.symbol == "ADA-USD" and a.engine == "xs_laggard_catchup" for a in acts))
+
+    def test_volume_cap_fallback_buy_and_sell(self) -> None:
+        from bot.market_data import MarketDataClient
+        from bot.trader import BotStateStore, LiveTrader
+
+        class FakeClient:
+            def __init__(self) -> None:
+                self.buys: list[tuple[str, float, str]] = []
+                self.sells: list[tuple[str, float, str]] = []
+
+            def place_market_buy(self, sym: str, notional_usd: float, cid: str) -> dict:
+                if notional_usd > 4000.0:
+                    raise VolumeCapError("volume_cap", max_qty=50.0)
+                self.buys.append((sym, notional_usd, cid))
+                return {"order": {"status": "accepted"}}
+
+            def place_market_sell(self, sym: str, qty: float, cid: str) -> dict:
+                if qty > 40.0:
+                    raise VolumeCapError("volume_cap", max_qty=30.0)
+                self.sells.append((sym, qty, cid))
+                return {"order": {"status": "accepted"}}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = BotStateStore(Path(tmp) / "state.json")
+            client = FakeClient()
+            trader = LiveTrader(
+                client=client,  # type: ignore[arg-type]
+                market=MarketDataClient(),
+                state=store,
+                commit8="abcd1234",
+                handle="test",
+            )
+            trader._submit_sliced_buy("LTC-USD", 6000.0, 100000.0, "xs_laggard_catchup", 43.0, 1000.0)
+            self.assertEqual(len(client.buys), 1)
+            self.assertAlmostEqual(client.buys[0][1], 50.0 * 43.0 * 0.90, places=2)
+            self.assertIn("LTC-USD", store.tracked)
+
+            trader._submit_sliced_sell("LTC-USD", 50.0, 1.0, 100000.0, 43.0, "trailing_lock", 1100.0)
+            self.assertEqual(len(client.sells), 1)
+            self.assertAlmostEqual(client.sells[0][1], 27.0, places=6)
+            self.assertIn("LTC-USD", store.tracked)  # partial remaining stays tracked
 
     def test_sandbox_entrypoint_determinism(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
