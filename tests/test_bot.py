@@ -344,6 +344,56 @@ class TestGarudaBot(unittest.TestCase):
         self.assertAlmostEqual(pos.avg_entry_price, 46969.65, places=2)
         self.assertAlmostEqual(pos.mark_price or 0.0, 47066.9, places=2)
 
+    def test_trader_reconciles_twap_avg_cost_shift(self) -> None:
+        from bot.market_data import MarketDataClient
+        from bot.predicted_client import AccountSnapshot, PositionSnapshot, PredictedClient
+        from bot.trader import BotStateStore, LiveTrader
+
+        class FakeReconcileClient(PredictedClient):
+            def __init__(self) -> None:
+                super().__init__(api_key="test")
+                self.buys: list[tuple[str, float]] = []
+
+            def get_account(self) -> AccountSnapshot:
+                return AccountSnapshot(equity=100000.0, cash=70000.0, buying_power=100000.0, seq=1)
+
+            def get_positions(self) -> dict[str, PositionSnapshot]:
+                return {
+                    "STRK-USD": PositionSnapshot(
+                        symbol="STRK-USD", qty=200000.0, avg_entry_price=0.0558, mark_price=0.0566
+                    )
+                }
+
+            def place_market_buy(self, symbol: str, notional_usd: float, client_order_id: str) -> dict:
+                self.buys.append((symbol, notional_usd))
+                return {"order": {"status": "accepted"}}
+
+        class FakeMarket(MarketDataClient):
+            def fetch_batch_prices(self, symbols) -> dict[str, float]:
+                return {"STRK-USD": 0.0566}
+
+            def fetch_klines_1m(self, symbol: str, limit: int = 800):
+                return []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = BotStateStore(Path(tmp) / "state.json")
+            store.tracked["STRK-USD"] = TrackedPosition(
+                symbol="STRK-USD", entry_price=0.0549, peak_price=0.0562, opened_ts=1798009439.0
+            )
+            fake_client = FakeReconcileClient()
+            trader = LiveTrader(
+                client=fake_client,
+                market=FakeMarket(),
+                state=store,
+                commit8="abcd1234",
+                handle="test",
+            )
+            trader._last_signal_bar_ts = 9999999999.0  # skip entry fetch in this tick
+            trader.run_tick(datetime(2026, 12, 23, 7, 30, 0, tzinfo=timezone.utc))
+            self.assertAlmostEqual(store.tracked["STRK-USD"].entry_price, 0.0558, places=6)
+            self.assertAlmostEqual(store.tracked["STRK-USD"].peak_price, 0.0566, places=6)
+            self.assertEqual(fake_client.buys, [("STRK-USD", 3000.0)])
+
     def test_sandbox_entrypoint_determinism(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

@@ -250,10 +250,12 @@ class LiveTrader:
                     self.state.tracked[sym] = TrackedPosition(
                         symbol=sym, entry_price=entry, peak_price=entry, opened_ts=now_ts
                     )
-            elif entry > 0.0 and abs(self.state.tracked[sym].entry_price / entry - 1.0) > 0.05:
-                # Reconcile entry price against live venue fill price if cross-venue basis diverged
+            elif entry > 0.0 and abs(self.state.tracked[sym].entry_price / entry - 1.0) > 0.002:
+                # Keep cost-basis synced as TWAP top-ups shift avg_cost on rising winners
                 self.state.tracked[sym].entry_price = entry
-                self.state.tracked[sym].peak_price = max(entry, pos.mark_price or entry)
+                self.state.tracked[sym].peak_price = max(
+                    self.state.tracked[sym].peak_price, entry, pos.mark_price or entry
+                )
 
         # Track 12h split state
         skey = current_split_key(now_utc)
