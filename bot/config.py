@@ -115,14 +115,14 @@ class StrategyConfig:
     min_vol_5m_usd: float = 5000.0
     min_vol_surge_mult: float = 0.00
 
-    # Engine 1: Cross-Sectional High-Momentum Leader Sleeve (inspired by #1, #2, #4, #7)
+    # Engine 1: Cross-Sectional High-Momentum Leader Sleeve (low-churn London sprint)
     btc_r4h_floor: float = -0.0500
     breakout_lookback_minutes: int = 60
-    breakout_tol_frac: float = 0.9850  # Allow riding strong trending leaders near 1h highs without missing fills
-    min_r5m: float = -0.0020
-    min_r15m: float = -0.0005
-    min_r1h: float = 0.0015
-    min_rs_1h: float = -0.0025
+    breakout_tol_frac: float = 0.9940
+    min_r5m: float = 0.0000
+    min_r15m: float = 0.0020
+    min_r1h: float = 0.0060
+    min_rs_1h: float = 0.0030
     min_rs_4h: float = -0.0350
     max_dev_4h: float = 0.1000
 
@@ -135,25 +135,25 @@ class StrategyConfig:
     cap_b_max_dev_4h: float = -0.0140
     cap_b_max_r1h: float = -0.0080
 
-    # Engine 1 (Momentum) exits: hold runners through move, trail winners, cut broken trends
+    # Engine 1 (Momentum) exits: eliminate 45m fee-churn; hold runners to +3.5% trail or +12% TP
     tp_full_pct: float = 0.1200
-    trail_arm_pct: float = 0.0200
-    trail_dist_pct: float = 0.0100
-    locked_trail_dist_pct: float = 0.0060
+    trail_arm_pct: float = 0.0350
+    trail_dist_pct: float = 0.0150
+    locked_trail_dist_pct: float = 0.0080
     hard_stop_pct: float = 0.0350
-    ema1h_exit_min_hold_minutes: int = 45
-    ema1h_exit_buffer: float = 0.9930
-    max_hold_minutes: int = 300
+    ema1h_exit_min_hold_minutes: int = 180
+    ema1h_exit_buffer: float = 0.9880
+    max_hold_minutes: int = 360
 
     # Engine 2 (Snapback) exits: wide asymmetric structure
     snap_tp_full_pct: float = 0.0800
-    snap_trail_arm_pct: float = 0.0220
-    snap_trail_dist_pct: float = 0.0100
-    snap_locked_trail_dist_pct: float = 0.0060
+    snap_trail_arm_pct: float = 0.0250
+    snap_trail_dist_pct: float = 0.0120
+    snap_locked_trail_dist_pct: float = 0.0070
     snap_hard_stop_pct: float = 0.0800
     snap_max_hold_minutes: int = 240
 
-    cooldown_minutes: int = 15
+    cooldown_minutes: int = 45
 
     # Split-level MPPM(gamma=10) risk guards (lock profit once +3.5% in Split 2)
     split_profit_lock_ret: float = 0.0350

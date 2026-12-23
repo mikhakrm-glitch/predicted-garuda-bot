@@ -114,19 +114,19 @@ class TestGarudaBot(unittest.TestCase):
         tracked = {
             "BTC-USD": TrackedPosition("BTC-USD", entry_price=50000.0, peak_price=52000.0, opened_ts=t0.timestamp() - 600),
             "ETH-USD": TrackedPosition("ETH-USD", entry_price=1500.0, peak_price=1500.0, opened_ts=t0.timestamp() - 600),
-            "SOL-USD": TrackedPosition("SOL-USD", entry_price=100.0, peak_price=101.0, opened_ts=t0.timestamp() - 3000),
+            "SOL-USD": TrackedPosition("SOL-USD", entry_price=100.0, peak_price=101.0, opened_ts=t0.timestamp() - 185 * 60),
             "ADA-USD": TrackedPosition("ADA-USD", entry_price=1.0, peak_price=1.01, opened_ts=t0.timestamp() - 370 * 60),
             "STRK-USD": TrackedPosition("STRK-USD", entry_price=100.0, peak_price=101.5, opened_ts=t0.timestamp() - 3000),
         }
-        # BTC: peak +4.0% (>= 2.0% arm), pullback 52000 -> 51100 is 1.73% (>= 1.0%) => trailing_lock
+        # BTC: peak +4.0% (>= 3.5% arm), pullback 52000 -> 51100 is 1.73% (>= 1.5%) => trailing_lock
         # ETH: 1500 -> 1440 is -4.0% (<= -3.5% hard stop) => stop_loss
-        # SOL: held 50m (>= 45m) and price 99.0 < ema1h 100.0 * 0.993 => ema1h_momentum_loss
-        # ADA: held 370m (>= 300m) => time_stop
+        # SOL: held 185m (>= 180m) and price 98.5 < ema1h 100.0 * 0.988 => ema1h_momentum_loss
+        # ADA: held 370m (>= 360m) => time_stop
         # STRK: above ema1h, healthy runner (+1.5%) => stays open
         acts = evaluate_exits(
             positions={"BTC-USD": 0.2, "ETH-USD": 5.0, "SOL-USD": 50.0, "ADA-USD": 1000.0, "STRK-USD": 10.0},
             tracked=tracked,
-            prices={"BTC-USD": 51100.0, "ETH-USD": 1440.0, "SOL-USD": 99.0, "ADA-USD": 1.01, "STRK-USD": 101.5},
+            prices={"BTC-USD": 51100.0, "ETH-USD": 1440.0, "SOL-USD": 98.5, "ADA-USD": 1.01, "STRK-USD": 101.5},
             now_utc=t0,
             split_profit_locked=False,
             cfg=cfg,
