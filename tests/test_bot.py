@@ -258,9 +258,12 @@ class TestGarudaBot(unittest.TestCase):
         # HYPE: $3000 filled but down -3% from entry (< -1.5% guard) => do NOT average down
         # BTC: $23500 filled (>= 90% of $24k target) => already filled, no top-up
         acts = evaluate_twap_topups(
-            positions={"VVV-USD": 100.0, "HYPE-USD": 44.0, "BTC-USD": 0.5},
-            tracked=tracked,
-            prices={"VVV-USD": 30.0, "HYPE-USD": 67.9, "BTC-USD": 47000.0},
+            positions={"VVV-USD": 100.0, "HYPE-USD": 44.0, "BTC-USD": 0.5, "ENA-USD": 1000.0},
+            tracked={
+                **tracked,
+                "ENA-USD": TrackedPosition("ENA-USD", entry_price=0.12, peak_price=0.125, opened_ts=now_utc.timestamp() - 300, closing=True),
+            },
+            prices={"VVV-USD": 30.0, "HYPE-USD": 67.9, "BTC-USD": 47000.0, "ENA-USD": 0.125},
             equity=100000.0,
             cash=70000.0,
             now_utc=now_utc,
@@ -272,6 +275,18 @@ class TestGarudaBot(unittest.TestCase):
         self.assertEqual(acts[0].symbol, "VVV-USD")
         self.assertEqual(acts[0].reason, "twap_topup")
         self.assertAlmostEqual(acts[0].target_notional_usd, 3000.0, places=2)
+
+        # Closing position continues emitting finish_exit until completely flat
+        closing_exits = evaluate_exits(
+            positions={"ENA-USD": 1000.0},
+            tracked={"ENA-USD": TrackedPosition("ENA-USD", 0.12, 0.125, now_utc.timestamp() - 300, closing=True)},
+            prices={"ENA-USD": 0.121},
+            now_utc=now_utc,
+            split_profit_locked=False,
+            cfg=cfg,
+        )
+        self.assertEqual(len(closing_exits), 1)
+        self.assertEqual(closing_exits[0].reason, "finish_exit")
 
         # Snapback position must NOT exit on -3% (momentum SL) or ema1h loss
         tracked = {
@@ -336,10 +351,12 @@ class TestGarudaBot(unittest.TestCase):
             self.assertAlmostEqual(client.buys[0][1], 50.0 * 43.0 * 0.90, places=2)
             self.assertIn("LTC-USD", store.tracked)
 
+            store.tracked["LTC-USD"] = TrackedPosition("LTC-USD", 43.0, 44.0, 1000.0)
             trader._submit_sliced_sell("LTC-USD", 50.0, 1.0, 100000.0, 43.0, "trailing_lock", 1100.0)
             self.assertEqual(len(client.sells), 1)
             self.assertAlmostEqual(client.sells[0][1], 27.0, places=6)
             self.assertIn("LTC-USD", store.tracked)  # partial remaining stays tracked
+            self.assertTrue(store.tracked["LTC-USD"].closing)
 
             # QtyIncrementError fallback retry cleanly re-quantizes and completes sell
             trader._qty_increments["STRK-USD"] = 1e-8

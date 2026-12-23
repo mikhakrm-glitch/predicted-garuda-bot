@@ -84,6 +84,7 @@ class BotStateStore:
                 opened_ts=float(item["opened_ts"]),
                 tp1_done=bool(item.get("tp1_done", False)),
                 engine=str(item.get("engine", "dip")),
+                closing=bool(item.get("closing", False)),
             )
 
     def save(self) -> None:
@@ -103,6 +104,7 @@ class BotStateStore:
                     "opened_ts": p.opened_ts,
                     "tp1_done": p.tp1_done,
                     "engine": p.engine,
+                    "closing": p.closing,
                 }
                 for sym, p in self.tracked.items()
             },
@@ -258,9 +260,8 @@ class LiveTrader:
                 remaining_qty = max(0.0, remaining_qty - clamped_qty)
                 break
             time.sleep(0.5)
-        if sell_frac >= 0.999 and remaining_qty <= target_qty * 0.05:
-            self.state.tracked.pop(sym, None)
-            self.state.last_exit_ts[sym] = now_ts
+        if sell_frac >= 0.999 and sym in self.state.tracked:
+            self.state.tracked[sym].closing = True
         elif sell_frac < 0.999 and sym in self.state.tracked:
             self.state.tracked[sym].tp1_done = True
         self.state.save()
@@ -342,11 +343,16 @@ class LiveTrader:
             if qty > 0.0 and px > 0.0:
                 self._submit_sliced_sell(act.symbol, qty, act.sell_fraction, acct.equity, px, act.reason, now_ts)
 
-        # Refresh positions after exits
+        # Refresh positions after exits and prune finished exits immediately
         if exit_actions:
             acct = self.client.get_account()
             raw_positions = self.client.get_positions()
             positions = {sym: p.qty for sym, p in raw_positions.items()}
+            for sym in list(self.state.tracked.keys()):
+                if sym not in positions:
+                    self.state.tracked.pop(sym, None)
+                    self.state.last_exit_ts[sym] = now_ts
+            self.state.save()
 
         # 1b. Continuous TWAP Top-Ups (checked every 60s poll to reach target 24% per active leader)
         topup_actions = evaluate_twap_topups(

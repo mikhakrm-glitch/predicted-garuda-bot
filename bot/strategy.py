@@ -26,6 +26,7 @@ class TrackedPosition:
     opened_ts: float
     tp1_done: bool = False
     engine: str = "hr_momentum_breakout"
+    closing: bool = False
 
 
 @dataclass(frozen=True)
@@ -133,6 +134,9 @@ def evaluate_exits(
             tracked[sym] = meta
 
         meta.peak_price = max(meta.peak_price, px)
+        if meta.closing:
+            actions.append(TradeAction(symbol=sym, side="sell", reason="finish_exit", sell_fraction=1.0))
+            continue
         if meta.entry_price <= 0.0:
             continue
 
@@ -198,9 +202,11 @@ def evaluate_twap_topups(
         if px <= 0.0:
             continue
         meta = tracked.get(sym)
-        if meta is not None and meta.entry_price > 0.0:
-            # Never average into a deeply losing position (< -1.5% from entry)
-            if (px / meta.entry_price - 1.0) < -0.015:
+        if meta is not None:
+            if meta.closing:
+                continue
+            if meta.entry_price > 0.0 and (px / meta.entry_price - 1.0) < -0.015:
+                # Never average into a deeply losing position
                 continue
         cur_val = qty * px
         if cur_val >= target_usd * cfg.twap_fill_tol_frac:
