@@ -141,8 +141,8 @@ class StrategyConfig:
     trail_dist_pct: float = 0.0150
     locked_trail_dist_pct: float = 0.0080
     hard_stop_pct: float = 0.0350
-    ema1h_exit_min_hold_minutes: int = 180
-    ema1h_exit_buffer: float = 0.9880
+    ema1h_exit_min_hold_minutes: int = 120
+    ema1h_exit_buffer: float = 0.9900
     max_hold_minutes: int = 360
 
     # Engine 2 (Snapback) exits: wide asymmetric structure
