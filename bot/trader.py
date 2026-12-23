@@ -33,6 +33,7 @@ from .strategy import (
     current_split_key,
     evaluate_entries,
     evaluate_exits,
+    evaluate_twap_topups,
 )
 
 COMMIT8_RE = re.compile(r"^[0-9a-f]{8}$", re.IGNORECASE)
@@ -185,7 +186,7 @@ class LiveTrader:
                 filled_any = True
                 break
             time.sleep(0.5)
-        if filled_any:
+        if filled_any and sym not in self.state.tracked:
             self.state.tracked[sym] = TrackedPosition(
                 symbol=sym,
                 entry_price=px,
@@ -305,6 +306,27 @@ class LiveTrader:
 
         # Refresh positions after exits
         if exit_actions:
+            acct = self.client.get_account()
+            raw_positions = self.client.get_positions()
+            positions = {sym: p.qty for sym, p in raw_positions.items()}
+
+        # 1b. Continuous TWAP Top-Ups (checked every 60s poll to reach target 24% per active leader)
+        topup_actions = evaluate_twap_topups(
+            positions=positions,
+            tracked=self.state.tracked,
+            prices=prices,
+            equity=acct.equity,
+            cash=acct.cash,
+            now_utc=now_utc,
+            split_return=split_ret,
+            drawdown_paused_until_ts=self.state.drawdown_paused_until_ts,
+            cfg=self.cfg,
+        )
+        for act in topup_actions:
+            px = prices.get(act.symbol, 0.0)
+            if px > 0.0 and act.target_notional_usd > 0.0:
+                self._submit_sliced_buy(act.symbol, act.target_notional_usd, acct.equity, act.engine, px, now_ts)
+        if topup_actions:
             acct = self.client.get_account()
             raw_positions = self.client.get_positions()
             positions = {sym: p.qty for sym, p in raw_positions.items()}

@@ -168,6 +168,62 @@ def evaluate_exits(
     return actions
 
 
+def evaluate_twap_topups(
+    positions: dict[str, float],
+    tracked: dict[str, TrackedPosition],
+    prices: dict[str, float],
+    equity: float,
+    cash: float,
+    now_utc: datetime,
+    split_return: float,
+    drawdown_paused_until_ts: float,
+    cfg: StrategyConfig,
+) -> list[TradeAction]:
+    """Generate steady TWAP top-up buys for open leaders still below their target portfolio weight."""
+    if now_utc >= FLATTEN_UTC or now_utc >= RACE_END_UTC:
+        return []
+    if now_utc.timestamp() < drawdown_paused_until_ts:
+        return []
+    if split_return >= cfg.split_profit_lock_ret:
+        return []
+
+    target_usd = equity * cfg.base_pos_frac
+    avail_cash = cash * (1.0 - cfg.cash_reserve_frac)
+    actions: list[TradeAction] = []
+
+    for sym, qty in sorted(positions.items()):
+        if qty <= 0.0:
+            continue
+        px = prices.get(sym, 0.0)
+        if px <= 0.0:
+            continue
+        meta = tracked.get(sym)
+        if meta is not None and meta.entry_price > 0.0:
+            # Never average into a deeply losing position (< -1.5% from entry)
+            if (px / meta.entry_price - 1.0) < -0.015:
+                continue
+        cur_val = qty * px
+        if cur_val >= target_usd * cfg.twap_fill_tol_frac:
+            continue
+        deficit = target_usd - cur_val
+        chunk = min(avail_cash, deficit, cfg.twap_topup_notional_usd)
+        if chunk < cfg.min_order_notional_usd:
+            continue
+        avail_cash -= chunk
+        engine = meta.engine if meta is not None else "hr_momentum_breakout"
+        actions.append(
+            TradeAction(
+                symbol=sym,
+                side="buy",
+                reason="twap_topup",
+                target_notional_usd=round(chunk, 2),
+                engine=engine,
+                score=deficit,
+            )
+        )
+    return actions
+
+
 def evaluate_entries(
     candles_by_sym: dict[str, list[Candle]],
     positions: dict[str, float],
@@ -179,7 +235,7 @@ def evaluate_entries(
     drawdown_paused_until_ts: float,
     cfg: StrategyConfig,
 ) -> list[TradeAction]:
-    """Generate ranked High-Risk Dual Momentum Breakout + Capitulation Snapback buy actions."""
+    """Generate ranked Target-Weight TWAP High-Momentum Sleeve + Capitulation Snapback buys."""
     if now_utc >= FLATTEN_UTC or now_utc >= RACE_END_UTC:
         return []
     now_ts = now_utc.timestamp()
@@ -211,14 +267,14 @@ def evaluate_entries(
             continue
 
         cs = candles_by_sym.get(sym, [])
-        if len(cs) < 485:
+        if len(cs) < 250:
             continue
 
         vol_5m_usd = sum(c.quote_volume_usd for c in cs[-5:])
         if vol_5m_usd < cfg.min_vol_5m_usd:
             continue
-        vol_2h_usd = sum(c.quote_volume_usd for c in cs[-120:])
-        avg_5m_vol = vol_2h_usd / 24.0
+        vol_2h_usd = sum(c.quote_volume_usd for c in cs[-min(120, len(cs)) :])
+        avg_5m_vol = vol_2h_usd / max(1.0, min(120, len(cs)) / 5.0)
 
         closes = [c.close for c in cs]
         px = closes[-1]
@@ -226,8 +282,8 @@ def evaluate_entries(
             continue
 
         ema15m = compute_ema(closes[-60:], 15)[-1]
-        ema1h = compute_ema(closes[-180:], 60)[-1]
-        ema4h = compute_ema(closes[-480:], 240)[-1]
+        ema1h = compute_ema(closes[-min(180, len(closes)) :], 60)[-1]
+        ema4h = compute_ema(closes[-min(480, len(closes)) :], 240)[-1]
         if ema4h <= 0.0:
             continue
 
@@ -239,7 +295,7 @@ def evaluate_entries(
         rs_1h = r1h - btc_r1h
         rs_4h = r4h - btc_r4h
 
-        # Engine 1: Active High-Risk Momentum Leader Breakout (px > EMA15m > EMA1h + 1h high press)
+        # Engine 1: Cross-Sectional High-Momentum Leader Sleeve
         prev_hi = max(c.high for c in cs[-(lb_min + 5) : -5])
         vol_ok = cfg.min_vol_surge_mult <= 0.0 or (avg_5m_vol > 0.0 and (vol_5m_usd / avg_5m_vol) >= cfg.min_vol_surge_mult)
         if (
@@ -247,7 +303,7 @@ def evaluate_entries(
             and vol_ok
             and prev_hi > 0.0
             and px >= prev_hi * cfg.breakout_tol_frac
-            and (px > ema15m > ema1h)
+            and px > ema15m
             and r5m >= cfg.min_r5m
             and r15m >= cfg.min_r15m
             and r1h >= cfg.min_r1h
@@ -255,12 +311,13 @@ def evaluate_entries(
             and rs_4h >= cfg.min_rs_4h
             and dev4 <= cfg.max_dev_4h
         ):
-            score = rs_1h * 1.5 + r15m * 2.0 + rs_4h * 0.5 + (0.01 if ema1h > ema4h else 0.0)
+            trend_bonus = 0.015 if (ema15m > ema1h > ema4h) else (0.008 if ema15m > ema1h else 0.0)
+            score = r15m * 2.5 + r1h * 2.0 + r4h * 0.8 + rs_1h * 1.0 + trend_bonus
             candidates.append((score, "hr_momentum_breakout", sym))
             continue
 
-        # Engine 2: High-Risk Capitulation Z-Score Snapback (active during dumps/flushouts)
-        if r5m > 0.0:
+        # Engine 2: High-Risk Capitulation Z-Score Snapback
+        if r5m > 0.0 and len(closes) >= 245:
             z4 = compute_rolling_zscore_4h(closes)
             if z4 <= cfg.cap_a_max_z4h and dev4 <= cfg.cap_a_max_dev_4h and r1h <= cfg.cap_a_max_r1h:
                 candidates.append((abs(dev4) + 1.0, "hr_cap_tier_a", sym))
@@ -278,7 +335,9 @@ def evaluate_entries(
     avail_cash = cash * (1.0 - cfg.cash_reserve_frac)
 
     for score, engine, sym in candidates[:slots_left]:
-        notional = min(avail_cash, equity * pos_frac)
+        # Initial entry sends up to 2 TWAP tranches immediately; subsequent ticks top up to full target weight
+        init_cap = min(equity * pos_frac, cfg.twap_topup_notional_usd * 2.0)
+        notional = min(avail_cash, init_cap)
         if notional < cfg.min_order_notional_usd:
             break
         avail_cash -= notional

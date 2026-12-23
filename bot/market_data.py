@@ -74,29 +74,30 @@ class MarketDataClient:
         self.hyperliquid_url = hyperliquid_url.rstrip("/")
 
     def fetch_batch_prices(self, symbols: tuple[str, ...] | list[str]) -> dict[str, float]:
-        """Fetch latest prices for validated predicted.gg symbols via Binance Vision batch ticker."""
+        """Fetch latest prices via Binance Vision batch ticker + Hyperliquid/Gate fallback for non-Binance symbols."""
         binance_syms = [SYMBOL_TO_BINANCE[s] for s in symbols if s in SYMBOL_TO_BINANCE]
-        if not binance_syms:
-            return {}
-        try:
-            encoded = quote(json.dumps(binance_syms, separators=(",", ":")))
-            url = f"{self.binance_url}/api/v3/ticker/price?symbols={encoded}"
-            rows = _http_get_json(url)
-            out: dict[str, float] = {}
-            if isinstance(rows, list):
-                for row in rows:
-                    bsym = str(row.get("symbol", ""))
-                    sym = BINANCE_TO_SYMBOL.get(bsym)
-                    if sym:
-                        price = float(row.get("price", 0.0))
-                        if price > 0.0:
-                            out[sym] = price
-            if out:
-                return out
-        except (HTTPError, URLError, ValueError, TimeoutError):
-            pass
+        out: dict[str, float] = {}
+        if binance_syms:
+            try:
+                encoded = quote(json.dumps(binance_syms, separators=(",", ":")))
+                url = f"{self.binance_url}/api/v3/ticker/price?symbols={encoded}"
+                rows = _http_get_json(url)
+                if isinstance(rows, list):
+                    for row in rows:
+                        bsym = str(row.get("symbol", ""))
+                        sym = BINANCE_TO_SYMBOL.get(bsym)
+                        if sym:
+                            price = float(row.get("price", 0.0))
+                            if price > 0.0:
+                                out[sym] = price
+            except (HTTPError, URLError, ValueError, TimeoutError):
+                pass
 
-        return self._fetch_fallback_prices(symbols)
+        missing = [s for s in symbols if s not in out]
+        if missing:
+            fb = self._fetch_fallback_prices(missing)
+            out.update(fb)
+        return out
 
     def _fetch_fallback_prices(self, symbols: tuple[str, ...] | list[str]) -> dict[str, float]:
         """Fallback to Hyperliquid allMids, then Gate.io spot tickers."""

@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/predicted-crypto-race-01/mikhakrm-glitch/predicted-garuda-bot/rank.svg)](https://make.fun/bounty/predicted-crypto-race-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=predicted-crypto-race-01)
 [![reward](https://make.fun/badge/predicted-crypto-race-01/mikhakrm-glitch/predicted-garuda-bot/reward.svg)](https://make.fun/bounty/predicted-crypto-race-01?utm_source=github&utm_medium=readme&utm_campaign=predicted-crypto-race-01)
 
-High-Risk Dual-Engine Momentum Breakout & Capitulation Z-Score Snapback crypto trading bot for [predicted.gg](https://predicted.gg/a/garuda-alpha-quant) scanning 23 verified live crypto pairs with concentrated 2×40% spot-long sizing (`size_cap`-sliced, 0x leverage): Engine 1 rides relative-strength 2-hour breakouts above `EMA15m > EMA1h > EMA4h` with EMA-1h trailing exits, while Engine 2 captures deep 4-hour Z-score flushout V-reversals.
+Target-Weight TWAP High-Momentum Sleeve & Capitulation Snapback crypto trading bot for [predicted.gg](https://predicted.gg/a/garuda-alpha-quant) scanning 24 live crypto pairs (Binance Vision + Gate.io/Hyperliquid live feed including `VVV-USD`), continuously accumulating up to 4×24% (96% equity, 0x leverage) via per-minute TWAP top-ups to clear Kraken 1-minute `volume_cap`, with EMA-1h momentum rotation, trailing profit lock, and split profit protection.
 
 ## Architecture
 

@@ -19,6 +19,7 @@ from bot.config import (
     BINANCE_TO_SYMBOL,
     CATCHUP_SYMBOLS,
     FLATTEN_UTC,
+    NON_BINANCE_SYMBOLS,
     SYMBOL_TO_BINANCE,
     TIER1_DIP_SYMBOLS,
     VALIDATED_UNIVERSE,
@@ -36,6 +37,7 @@ from bot.strategy import (
     compute_mppm,
     evaluate_entries,
     evaluate_exits,
+    evaluate_twap_topups,
 )
 
 
@@ -79,12 +81,15 @@ class TestGarudaBot(unittest.TestCase):
         self.assertTrue(all(q * 5000.0 <= 24500.0 + 1e-6 for q in q_slices))
 
     def test_universe_validation(self) -> None:
-        for forbidden in ("EURC-USD", "SOFID-USD", "VVV-USD", "XMR-USD"):
+        for forbidden in ("EURC-USD", "SOFID-USD", "XMR-USD"):
             self.assertNotIn(forbidden, VALIDATED_UNIVERSE)
+        self.assertIn("VVV-USD", CATCHUP_SYMBOLS)
+        self.assertNotIn("VVV-USD", SYMBOL_TO_BINANCE)
         for sym in CATCHUP_SYMBOLS:
             self.assertIn(sym, VALIDATED_UNIVERSE)
-            self.assertIn(sym, SYMBOL_TO_BINANCE)
-            self.assertEqual(BINANCE_TO_SYMBOL[SYMBOL_TO_BINANCE[sym]], sym)
+            if sym not in NON_BINANCE_SYMBOLS:
+                self.assertIn(sym, SYMBOL_TO_BINANCE)
+                self.assertEqual(BINANCE_TO_SYMBOL[SYMBOL_TO_BINANCE[sym]], sym)
         for sym in TIER1_DIP_SYMBOLS:
             self.assertIn(sym, CATCHUP_SYMBOLS)
 
@@ -104,15 +109,15 @@ class TestGarudaBot(unittest.TestCase):
             "ADA-USD": TrackedPosition("ADA-USD", entry_price=1.0, peak_price=1.01, opened_ts=t0.timestamp() - 370 * 60),
             "STRK-USD": TrackedPosition("STRK-USD", entry_price=100.0, peak_price=101.5, opened_ts=t0.timestamp() - 3000),
         }
-        # BTC: peak +4.0% (>= 2.2% arm), pullback 52000 -> 51100 is 1.73% (>= 1.1%) => trailing_lock
-        # ETH: 1500 -> 1450 is -3.33% (<= -2.8% hard stop) => stop_loss
-        # SOL: held 50m (>= 45m) and price 99.0 < ema1h 100.0 * 0.994 => ema1h_momentum_loss
-        # ADA: held 370m (>= 360m) => time_stop
+        # BTC: peak +4.0% (>= 2.0% arm), pullback 52000 -> 51100 is 1.73% (>= 1.0%) => trailing_lock
+        # ETH: 1500 -> 1440 is -4.0% (<= -3.5% hard stop) => stop_loss
+        # SOL: held 50m (>= 45m) and price 99.0 < ema1h 100.0 * 0.993 => ema1h_momentum_loss
+        # ADA: held 370m (>= 300m) => time_stop
         # STRK: above ema1h, healthy runner (+1.5%) => stays open
         acts = evaluate_exits(
             positions={"BTC-USD": 0.2, "ETH-USD": 5.0, "SOL-USD": 50.0, "ADA-USD": 1000.0, "STRK-USD": 10.0},
             tracked=tracked,
-            prices={"BTC-USD": 51100.0, "ETH-USD": 1450.0, "SOL-USD": 99.0, "ADA-USD": 1.01, "STRK-USD": 101.5},
+            prices={"BTC-USD": 51100.0, "ETH-USD": 1440.0, "SOL-USD": 99.0, "ADA-USD": 1.01, "STRK-USD": 101.5},
             now_utc=t0,
             split_profit_locked=False,
             cfg=cfg,
@@ -168,7 +173,7 @@ class TestGarudaBot(unittest.TestCase):
         self.assertEqual(len(acts), 1)
         self.assertEqual(acts[0].symbol, "STRK-USD")
         self.assertEqual(acts[0].engine, "hr_momentum_breakout")
-        self.assertAlmostEqual(acts[0].target_notional_usd, 48000.0, places=2)
+        self.assertAlmostEqual(acts[0].target_notional_usd, 6000.0, places=2)
 
     def test_hr_momentum_blocks_btc_crash_and_low_volume(self) -> None:
         cfg = StrategyConfig()
@@ -176,8 +181,8 @@ class TestGarudaBot(unittest.TestCase):
         climb = [100.0 + 0.015 * i for i in range(1, 185)]
         surge = [climb[-1] + 0.08 * i for i in range(1, 17)]
         strk_prices = base + climb + surge
-        # Illiquid pair (< $15k / 5m) must be rejected
-        strk_low_vol = _make_candles(strk_prices, vol_usd=1000.0)
+        # Illiquid pair (< $5k / 5m) must be rejected
+        strk_low_vol = _make_candles(strk_prices, vol_usd=500.0)
         now_utc = datetime(2026, 12, 23, 3, 30, 0, tzinfo=timezone.utc)
         no_vol_acts = evaluate_entries(
             candles_by_sym={"BTC-USD": _make_candles([50000.0] * 500), "STRK-USD": strk_low_vol},
@@ -210,7 +215,7 @@ class TestGarudaBot(unittest.TestCase):
 
     def test_hr_dual_snapback_engine_entry_and_exit_isolation(self) -> None:
         cfg = StrategyConfig()
-        # Deep flushout + green 5m turn triggers hr_cap_tier_a at 48% high-risk sizing
+        # Deep flushout + green 5m turn triggers hr_cap_tier_a initial TWAP tranche ($6000)
         base = [100.0] * 460
         dump = [100.0 - 0.13 * i for i in range(1, 36)]
         turn = [dump[-1] + 0.08 * i for i in range(1, 6)]
@@ -230,7 +235,34 @@ class TestGarudaBot(unittest.TestCase):
         self.assertEqual(len(acts), 1)
         self.assertEqual(acts[0].symbol, "ZEC-USD")
         self.assertEqual(acts[0].engine, "hr_cap_tier_a")
-        self.assertAlmostEqual(acts[0].target_notional_usd, 48000.0, places=2)
+        self.assertAlmostEqual(acts[0].target_notional_usd, 6000.0, places=2)
+
+    def test_twap_topup_accumulates_to_target_weight_and_guards_losers(self) -> None:
+        cfg = StrategyConfig()
+        now_utc = datetime(2026, 12, 23, 7, 30, 0, tzinfo=timezone.utc)
+        tracked = {
+            "VVV-USD": TrackedPosition("VVV-USD", entry_price=29.5, peak_price=30.0, opened_ts=now_utc.timestamp() - 300),
+            "HYPE-USD": TrackedPosition("HYPE-USD", entry_price=70.0, peak_price=70.0, opened_ts=now_utc.timestamp() - 300),
+            "BTC-USD": TrackedPosition("BTC-USD", entry_price=47000.0, peak_price=47200.0, opened_ts=now_utc.timestamp() - 300),
+        }
+        # VVV: $3000 filled (< $24k target, +1.7% in profit) => top up $3000
+        # HYPE: $3000 filled but down -3% from entry (< -1.5% guard) => do NOT average down
+        # BTC: $23500 filled (>= 90% of $24k target) => already filled, no top-up
+        acts = evaluate_twap_topups(
+            positions={"VVV-USD": 100.0, "HYPE-USD": 44.0, "BTC-USD": 0.5},
+            tracked=tracked,
+            prices={"VVV-USD": 30.0, "HYPE-USD": 67.9, "BTC-USD": 47000.0},
+            equity=100000.0,
+            cash=70000.0,
+            now_utc=now_utc,
+            split_return=0.0,
+            drawdown_paused_until_ts=0.0,
+            cfg=cfg,
+        )
+        self.assertEqual(len(acts), 1)
+        self.assertEqual(acts[0].symbol, "VVV-USD")
+        self.assertEqual(acts[0].reason, "twap_topup")
+        self.assertAlmostEqual(acts[0].target_notional_usd, 3000.0, places=2)
 
         # Snapback position must NOT exit on -3% (momentum SL) or ema1h loss
         tracked = {
@@ -279,6 +311,7 @@ class TestGarudaBot(unittest.TestCase):
                 state=store,
                 commit8="abcd1234",
                 handle="test",
+                cfg=StrategyConfig(max_tranche_notional_usd=6000.0),
             )
             trader._submit_sliced_buy("LTC-USD", 6000.0, 100000.0, "xs_laggard_catchup", 43.0, 1000.0)
             self.assertEqual(len(client.buys), 1)

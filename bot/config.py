@@ -16,8 +16,10 @@ BINANCE_VISION_URL = "https://data-api.binance.vision"
 GATE_API_URL = "https://api.gateio.ws"
 HYPERLIQUID_API_URL = "https://api.hyperliquid.xyz"
 
-# Validated symbols present on BOTH predicted.gg (asset_class=crypto, tradable=true)
-# and data-api.binance.vision (excludes EURC-USD, SOFID-USD, VVV-USD which lack Binance pairs).
+# Validated symbols on predicted.gg (asset_class=crypto, tradable=true).
+# Binance-supported pairs use Binance Vision primary; VVV-USD uses Hyperliquid/Gate.io live feed.
+NON_BINANCE_SYMBOLS: frozenset[str] = frozenset({"VVV-USD"})
+
 VALIDATED_UNIVERSE: tuple[str, ...] = (
     "BTC-USD",
     "ETH-USD",
@@ -45,6 +47,7 @@ VALIDATED_UNIVERSE: tuple[str, ...] = (
     "PAXG-USD",
     "PEPE-USD",
     "NIGHT-USD",
+    "VVV-USD",
 )
 
 # High-liquidity Tier-1 trading universe for active execution (tight Kraken spreads).
@@ -56,7 +59,7 @@ TIER1_DIP_SYMBOLS: tuple[str, ...] = (
     "LINK-USD",
 )
 
-# Active high-beta liquid momentum universe (23 verified live Binance + Kraken pairs; excludes delisted XMR, PAXG, thin NIGHT/QNT).
+# Active 24-coin high-beta momentum universe (includes VVV-USD via Gate.io/Hyperliquid).
 CATCHUP_SYMBOLS: tuple[str, ...] = (
     "BTC-USD",
     "ETH-USD",
@@ -81,10 +84,11 @@ CATCHUP_SYMBOLS: tuple[str, ...] = (
     "STRK-USD",
     "XLM-USD",
     "PEPE-USD",
+    "VVV-USD",
 )
 
 SYMBOL_TO_BINANCE: dict[str, str] = {
-    sym: f"{sym.split('-')[0]}USDT" for sym in VALIDATED_UNIVERSE
+    sym: f"{sym.split('-')[0]}USDT" for sym in VALIDATED_UNIVERSE if sym not in NON_BINANCE_SYMBOLS
 }
 
 BINANCE_TO_SYMBOL: dict[str, str] = {
@@ -94,63 +98,65 @@ BINANCE_TO_SYMBOL: dict[str, str] = {
 
 @dataclass(frozen=True)
 class StrategyConfig:
-    """Parameters for the Tournament High-Risk Active Momentum + Capitulation Snapback strategy."""
+    """Parameters for the Target-Weight TWAP High-Momentum Sleeve + Snapback strategy."""
 
-    # Maximum-conviction spot-long sizing (0x leverage -> liquidations == 0)
-    max_positions: int = 2
-    base_pos_frac: float = 0.48  # Up to 96% equity deployed across top 2 live leaders
-    locked_pos_scale: float = 0.80  # Keep strong conviction even after split profit lock
-    order_size_cap_frac: float = 0.245  # Strictly below 25% cap; slices larger orders
-    max_tranche_notional_usd: float = 6000.0  # Keep slices under Kraken 1m volume_cap
-    min_order_notional_usd: float = 500.0
+    # Target-weight TWAP sleeve sizing (4 leaders x 24% = 96% deployed, 0x leverage -> liquidations == 0)
+    max_positions: int = 4
+    base_pos_frac: float = 0.24  # Target 24% equity per active momentum leader
+    locked_pos_scale: float = 0.50  # Protect Top-15 lead once split profit lock triggers
+    order_size_cap_frac: float = 0.245  # Strictly below 25% cap
+    max_tranche_notional_usd: float = 3000.0  # Smooth TWAP slices that fill cleanly under Kraken 1m volume_cap
+    twap_topup_notional_usd: float = 3000.0  # Per-minute TWAP top-up per under-allocated active leader
+    twap_fill_tol_frac: float = 0.90  # Keep topping up until >= 90% of target weight is filled
+    min_order_notional_usd: float = 400.0
     cash_reserve_frac: float = 0.02
 
-    # Liquidity filter (no rigid volume-spike bottleneck in thin Asia/London transitions)
-    min_vol_5m_usd: float = 15000.0
-    min_vol_surge_mult: float = 0.00  # Disabled rigid 5m spike wall; pure price + liquidity momentum
+    # Liquidity filter
+    min_vol_5m_usd: float = 5000.0
+    min_vol_surge_mult: float = 0.00
 
-    # Engine 1: Active High-Risk Momentum Leader Breakout
+    # Engine 1: Cross-Sectional High-Momentum Leader Sleeve (inspired by #1, #2, #4, #7)
     btc_r4h_floor: float = -0.0500
-    breakout_lookback_minutes: int = 60  # 1-hour high breakout/press for fast leader capture
-    breakout_tol_frac: float = 0.9970
-    min_r5m: float = 0.0000
-    min_r15m: float = 0.0025
-    min_r1h: float = 0.0050
-    min_rs_1h: float = 0.0025
-    min_rs_4h: float = -0.0150  # Allow fresh 1h leadership reversals even if 4h lagged
-    max_dev_4h: float = 0.0850
+    breakout_lookback_minutes: int = 60
+    breakout_tol_frac: float = 0.9850  # Allow riding strong trending leaders near 1h highs without missing fills
+    min_r5m: float = -0.0020
+    min_r15m: float = -0.0005
+    min_r1h: float = 0.0015
+    min_rs_1h: float = -0.0025
+    min_rs_4h: float = -0.0350
+    max_dev_4h: float = 0.1000
 
-    # Engine 2: High-Risk Capitulation Z-Score Snapback (captures flushout V-reversals)
-    cap_a_max_z4h: float = -2.40
-    cap_a_max_dev_4h: float = -0.0250
-    cap_a_max_r1h: float = -0.0160
-    cap_b_min_btc_r4h: float = -0.0300
-    cap_b_max_z4h: float = -2.25
-    cap_b_max_dev_4h: float = -0.0160
-    cap_b_max_r1h: float = -0.0100
+    # Engine 2: Deep Capitulation Z-Score Snapback (captures flushout V-reversals like ZEC dip)
+    cap_a_max_z4h: float = -2.30
+    cap_a_max_dev_4h: float = -0.0220
+    cap_a_max_r1h: float = -0.0140
+    cap_b_min_btc_r4h: float = -0.0350
+    cap_b_max_z4h: float = -2.10
+    cap_b_max_dev_4h: float = -0.0140
+    cap_b_max_r1h: float = -0.0080
 
-    # Engine 1 (Momentum) exits: let big runners fly, rotate out stalled leaders after 45m
-    tp_full_pct: float = 0.1500
-    trail_arm_pct: float = 0.0220
-    trail_dist_pct: float = 0.0110
-    locked_trail_dist_pct: float = 0.0085
-    hard_stop_pct: float = 0.0280
+    # Engine 1 (Momentum) exits: hold runners through move, trail winners, cut broken trends
+    tp_full_pct: float = 0.1200
+    trail_arm_pct: float = 0.0200
+    trail_dist_pct: float = 0.0100
+    locked_trail_dist_pct: float = 0.0060
+    hard_stop_pct: float = 0.0350
     ema1h_exit_min_hold_minutes: int = 45
-    ema1h_exit_buffer: float = 0.9940
-    max_hold_minutes: int = 360
+    ema1h_exit_buffer: float = 0.9930
+    max_hold_minutes: int = 300
 
-    # Engine 2 (Snapback) exits: wide asymmetric structure (no noise SL)
+    # Engine 2 (Snapback) exits: wide asymmetric structure
     snap_tp_full_pct: float = 0.0800
-    snap_trail_arm_pct: float = 0.0250
-    snap_trail_dist_pct: float = 0.0110
-    snap_locked_trail_dist_pct: float = 0.0085
+    snap_trail_arm_pct: float = 0.0220
+    snap_trail_dist_pct: float = 0.0100
+    snap_locked_trail_dist_pct: float = 0.0060
     snap_hard_stop_pct: float = 0.0800
     snap_max_hold_minutes: int = 240
 
-    cooldown_minutes: int = 20
+    cooldown_minutes: int = 15
 
-    # Split-level MPPM(gamma=10) risk guards (non-blocking during final push)
-    split_profit_lock_ret: float = 0.0250
+    # Split-level MPPM(gamma=10) risk guards (lock profit once +3.5% in Split 2)
+    split_profit_lock_ret: float = 0.0350
     split_drawdown_brake_ret: float = -0.1500
     drawdown_pause_minutes: int = 15
 
