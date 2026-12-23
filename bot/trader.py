@@ -22,8 +22,10 @@ from .config import (
 from .market_data import Candle, MarketDataClient
 from .predicted_client import (
     PredictedClient,
+    QtyIncrementError,
     VolumeCapError,
     make_client_order_id,
+    quantize_qty,
     split_notional_slices,
     split_qty_slices,
 )
@@ -116,6 +118,11 @@ class BotStateStore:
         return cid
 
 
+DEFAULT_STEP_5_SYMBOLS: frozenset[str] = frozenset(
+    {"ENA-USD", "NIGHT-USD", "PEPE-USD", "SOFID-USD", "STRK-USD", "SUI-USD", "TAO-USD", "VVV-USD"}
+)
+
+
 class LiveTrader:
     """Orchestrates market data polling, strategy signals, and tagged execution."""
 
@@ -137,6 +144,22 @@ class LiveTrader:
         self.handle = handle
         self.cfg = cfg or StrategyConfig()
         self._last_signal_bar_ts: float = 0.0
+        self._qty_increments: dict[str, float] = {
+            sym: 0.00001 for sym in DEFAULT_STEP_5_SYMBOLS
+        }
+        self._instruments_loaded: bool = False
+
+    def _get_qty_increment(self, sym: str) -> float:
+        if not self._instruments_loaded:
+            self._instruments_loaded = True
+            try:
+                for item_sym, meta in self.client.get_crypto_instruments().items():
+                    raw_inc = meta.get("qty_increment")
+                    if raw_inc is not None and float(raw_inc) > 0.0:
+                        self._qty_increments[item_sym] = float(raw_inc)
+            except Exception:
+                pass
+        return self._qty_increments.get(sym, 1e-8)
 
     def execute_calibration_round_trips(self, count: int = 5, notional_usd: float = 30.0) -> None:
         """Execute small tagged micro round-trips to guarantee window_fills >= 10 and >= 80% tag ratio."""
@@ -198,11 +221,13 @@ class LiveTrader:
             self.state.save()
 
     def _submit_sliced_sell(self, sym: str, total_qty: float, sell_frac: float, equity: float, px: float, reason: str, now_ts: float) -> None:
-        target_qty = total_qty if sell_frac >= 0.999 else round(total_qty * sell_frac, 8)
+        qty_inc = self._get_qty_increment(sym)
+        raw_target = total_qty if sell_frac >= 0.999 else total_qty * sell_frac
+        target_qty = quantize_qty(raw_target, qty_inc)
         if target_qty <= 0.0:
             return
         cap = min(equity * self.cfg.order_size_cap_frac, self.cfg.max_tranche_notional_usd)
-        slices = split_qty_slices(target_qty, px, cap)
+        slices = split_qty_slices(target_qty, px, cap, qty_increment=qty_inc)
         remaining_qty = target_qty
         for chunk_qty in slices:
             cid = self.state.next_cid(self.commit8)
@@ -210,10 +235,21 @@ class LiveTrader:
                 resp = self.client.place_market_sell(sym, chunk_qty, cid)
                 log(f"SELL {sym} qty={chunk_qty:.8f} reason={reason} cid={cid} status={resp.get('order', {}).get('status')}")
                 remaining_qty = max(0.0, remaining_qty - chunk_qty)
+            except QtyIncrementError as exc:
+                if exc.increment is None or exc.increment <= 0.0:
+                    raise
+                self._qty_increments[sym] = exc.increment
+                aligned_chunk = quantize_qty(chunk_qty, exc.increment)
+                if aligned_chunk <= 0.0:
+                    break
+                retry_cid = self.state.next_cid(self.commit8)
+                resp = self.client.place_market_sell(sym, aligned_chunk, retry_cid)
+                log(f"SELL {sym} qty={aligned_chunk:.8f} (qty_inc aligned) reason={reason} cid={retry_cid} status={resp.get('order', {}).get('status')}")
+                remaining_qty = max(0.0, remaining_qty - aligned_chunk)
             except VolumeCapError as exc:
                 if exc.max_qty is None or exc.max_qty <= 0.0:
                     raise
-                clamped_qty = round(min(remaining_qty, exc.max_qty * 0.90), 8)
+                clamped_qty = quantize_qty(min(remaining_qty, exc.max_qty * 0.90), self._get_qty_increment(sym))
                 if clamped_qty <= 0.0:
                     break
                 retry_cid = self.state.next_cid(self.commit8)

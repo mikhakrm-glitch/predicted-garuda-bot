@@ -27,8 +27,10 @@ from bot.config import (
 )
 from bot.market_data import Candle
 from bot.predicted_client import (
+    QtyIncrementError,
     VolumeCapError,
     make_client_order_id,
+    quantize_qty,
     split_notional_slices,
     split_qty_slices,
 )
@@ -79,6 +81,13 @@ class TestGarudaBot(unittest.TestCase):
         self.assertEqual(len(q_slices), 3)
         self.assertAlmostEqual(sum(q_slices), 10.0, places=6)
         self.assertTrue(all(q * 5000.0 <= 24500.0 + 1e-6 for q in q_slices))
+
+        # STRK-USD trades in 0.00001 increments; every slice & sum must align cleanly
+        strk_slices = split_qty_slices(387028.97374, 0.0561, 3000.0, qty_increment=0.00001)
+        self.assertGreater(len(strk_slices), 1)
+        for q in strk_slices:
+            self.assertEqual(round(q * 100000), q * 100000)
+        self.assertAlmostEqual(sum(strk_slices), quantize_qty(387028.97374, 0.00001), places=5)
 
     def test_universe_validation(self) -> None:
         for forbidden in ("EURC-USD", "SOFID-USD", "XMR-USD"):
@@ -289,6 +298,7 @@ class TestGarudaBot(unittest.TestCase):
             def __init__(self) -> None:
                 self.buys: list[tuple[str, float, str]] = []
                 self.sells: list[tuple[str, float, str]] = []
+                self.fail_inc_done: bool = False
 
             def place_market_buy(self, sym: str, notional_usd: float, cid: str) -> dict:
                 if notional_usd > 4000.0:
@@ -297,10 +307,18 @@ class TestGarudaBot(unittest.TestCase):
                 return {"order": {"status": "accepted"}}
 
             def place_market_sell(self, sym: str, qty: float, cid: str) -> dict:
-                if qty > 40.0:
+                if qty > 100.0 and sym != "STRK-USD":
                     raise VolumeCapError("volume_cap", max_qty=30.0)
+                if qty > 40.0 and sym == "LTC-USD":
+                    raise VolumeCapError("volume_cap", max_qty=30.0)
+                if sym == "STRK-USD" and not self.fail_inc_done:
+                    self.fail_inc_done = True
+                    raise QtyIncrementError("qty_increment", increment=0.00001)
                 self.sells.append((sym, qty, cid))
                 return {"order": {"status": "accepted"}}
+
+            def get_crypto_instruments(self) -> dict:
+                return {}
 
         with tempfile.TemporaryDirectory() as tmp:
             store = BotStateStore(Path(tmp) / "state.json")
@@ -322,6 +340,12 @@ class TestGarudaBot(unittest.TestCase):
             self.assertEqual(len(client.sells), 1)
             self.assertAlmostEqual(client.sells[0][1], 27.0, places=6)
             self.assertIn("LTC-USD", store.tracked)  # partial remaining stays tracked
+
+            # QtyIncrementError fallback retry cleanly re-quantizes and completes sell
+            trader._qty_increments["STRK-USD"] = 1e-8
+            trader._submit_sliced_sell("STRK-USD", 5000.1234567, 1.0, 100000.0, 0.056, "ema1h_momentum_loss", 1200.0)
+            self.assertTrue(client.fail_inc_done)
+            self.assertAlmostEqual(client.sells[-1][1], 5000.12345, places=6)
 
     def test_get_positions_parses_avg_cost_not_cost_basis(self) -> None:
         from bot.predicted_client import PredictedClient
@@ -353,6 +377,9 @@ class TestGarudaBot(unittest.TestCase):
             def __init__(self) -> None:
                 super().__init__(api_key="test")
                 self.buys: list[tuple[str, float]] = []
+
+            def get_crypto_instruments(self) -> dict:
+                return {"STRK-USD": {"qty_increment": "0.00001"}}
 
             def get_account(self) -> AccountSnapshot:
                 return AccountSnapshot(equity=100000.0, cash=70000.0, buying_power=100000.0, seq=1)

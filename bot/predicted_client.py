@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal, ROUND_DOWN
 import json
 import math
 import re
@@ -24,6 +25,14 @@ class VolumeCapError(RuntimeError):
     def __init__(self, message: str, max_qty: float | None = None) -> None:
         super().__init__(message)
         self.max_qty = max_qty
+
+
+class QtyIncrementError(RuntimeError):
+    """Raised when predicted.gg refuses a sell order due to symbol qty_increment."""
+
+    def __init__(self, message: str, increment: float | None = None) -> None:
+        super().__init__(message)
+        self.increment = increment
 
 
 @dataclass(frozen=True)
@@ -69,20 +78,44 @@ def split_notional_slices(total_notional: float, max_slice_notional: float, min_
     return [s for s in slices if s >= min_slice_notional]
 
 
-def split_qty_slices(total_qty: float, price: float, max_slice_notional: float) -> list[float]:
-    """Split a sell quantity into chunks whose notional does not exceed max_slice_notional."""
-    if total_qty <= 0.0 or price <= 0.0 or max_slice_notional <= 0.0:
+def quantize_qty(qty: float, qty_increment: float = 1e-8) -> float:
+    """Round quantity down cleanly to an exact integer multiple of qty_increment."""
+    if qty <= 0.0:
+        return 0.0
+    step = Decimal(str(qty_increment if qty_increment > 0.0 else 1e-8))
+    q_dec = Decimal(str(qty))
+    steps = (q_dec / step).to_integral_value(rounding=ROUND_DOWN)
+    out = float(steps * step)
+    return out if out > 0.0 else 0.0
+
+
+def split_qty_slices(
+    total_qty: float,
+    price: float,
+    max_slice_notional: float,
+    qty_increment: float = 1e-8,
+) -> list[float]:
+    """Split a sell quantity into increment-aligned chunks whose notional <= max_slice_notional."""
+    aligned_total = quantize_qty(total_qty, qty_increment)
+    if aligned_total <= 0.0 or price <= 0.0 or max_slice_notional <= 0.0:
         return []
-    total_notional = total_qty * price
+    total_notional = aligned_total * price
     if total_notional <= max_slice_notional:
-        return [round(total_qty, 8)]
+        return [aligned_total]
+    step = Decimal(str(qty_increment if qty_increment > 0.0 else 1e-8))
+    tot_dec = Decimal(str(aligned_total))
     count = math.ceil(total_notional / max_slice_notional)
-    chunk = round(total_qty / count, 8)
-    slices = [chunk] * (count - 1)
-    rem = round(total_qty - sum(slices), 8)
-    if rem > 0.0:
-        slices.append(rem)
-    return [q for q in slices if q > 0.0]
+    chunk_dec = ((tot_dec / Decimal(count)) / step).to_integral_value(rounding=ROUND_DOWN) * step
+    if chunk_dec <= 0:
+        return [aligned_total]
+    slices_dec = [chunk_dec] * (count - 1)
+    rem_dec = tot_dec - sum(slices_dec)
+    if rem_dec > 0:
+        # Ensure remainder is strictly a multiple of step too
+        rem_dec = (rem_dec / step).to_integral_value(rounding=ROUND_DOWN) * step
+        if rem_dec > 0:
+            slices_dec.append(rem_dec)
+    return [float(s) for s in slices_dec if s > 0]
 
 
 class PredictedClient:
@@ -127,6 +160,10 @@ class PredictedClient:
                             raw_max = details.get("max_qty")
                             max_qty = float(raw_max) if raw_max is not None else None
                             raise VolumeCapError(f"HTTP 422 {path}: {body[:400]}", max_qty=max_qty) from exc
+                        if isinstance(details, dict) and details.get("reason") == "qty_increment":
+                            raw_inc = details.get("increment")
+                            inc = float(raw_inc) if raw_inc is not None else None
+                            raise QtyIncrementError(f"HTTP 422 {path}: {body[:400]}", increment=inc) from exc
                     except ValueError:
                         pass
                 if exc.code in (429, 500, 502, 503, 504) and attempt + 1 < retries:
