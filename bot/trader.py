@@ -29,6 +29,7 @@ from .predicted_client import (
 )
 from .strategy import (
     TrackedPosition,
+    compute_ema,
     current_split_key,
     evaluate_entries,
     evaluate_exits,
@@ -274,7 +275,15 @@ class LiveTrader:
 
         split_profit_locked = split_ret >= self.cfg.split_profit_lock_ret
 
-        # 1. Exits (checked every poll)
+        # 1. Exits (checked every poll; compute live EMA-1h for open positions)
+        ema1h_by_sym: dict[str, float] = {}
+        for sym, qty in positions.items():
+            if qty > 0.0:
+                cs_pos = self.market.fetch_klines_1m(sym, limit=200)
+                if len(cs_pos) >= 65:
+                    ema1h_by_sym[sym] = compute_ema([c.close for c in cs_pos[-180:]], 60)[-1]
+                    prices[sym] = cs_pos[-1].close
+
         exit_actions = evaluate_exits(
             positions=positions,
             tracked=self.state.tracked,
@@ -282,6 +291,7 @@ class LiveTrader:
             now_utc=now_utc,
             split_profit_locked=split_profit_locked,
             cfg=self.cfg,
+            ema1h_by_sym=ema1h_by_sym,
         )
         for act in exit_actions:
             qty = positions.get(act.symbol, 0.0)
@@ -300,7 +310,7 @@ class LiveTrader:
             self._last_signal_bar_ts = now_ts
             candles_by_sym: dict[str, list[Candle]] = {}
             for sym in CATCHUP_SYMBOLS:
-                cs = self.market.fetch_klines_1m(sym, limit=750)
+                cs = self.market.fetch_klines_1m(sym, limit=520)
                 if cs:
                     candles_by_sym[sym] = cs
                     prices[sym] = cs[-1].close

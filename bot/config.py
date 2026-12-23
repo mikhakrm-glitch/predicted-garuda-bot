@@ -57,6 +57,7 @@ TIER1_DIP_SYMBOLS: tuple[str, ...] = (
     "LINK-USD",
 )
 
+# Active high-beta liquid momentum universe (24 validated pairs; excludes PAXG & thin NIGHT/QNT).
 CATCHUP_SYMBOLS: tuple[str, ...] = (
     "BTC-USD",
     "ETH-USD",
@@ -70,8 +71,18 @@ CATCHUP_SYMBOLS: tuple[str, ...] = (
     "NEAR-USD",
     "SUI-USD",
     "UNI-USD",
-    "ZEC-USD",
+    "AAVE-USD",
     "HYPE-USD",
+    "INJ-USD",
+    "TAO-USD",
+    "ZEC-USD",
+    "ENA-USD",
+    "TRX-USD",
+    "ALGO-USD",
+    "STRK-USD",
+    "XLM-USD",
+    "PEPE-USD",
+    "XMR-USD",
 )
 
 SYMBOL_TO_BINANCE: dict[str, str] = {
@@ -85,45 +96,47 @@ BINANCE_TO_SYMBOL: dict[str, str] = {
 
 @dataclass(frozen=True)
 class StrategyConfig:
-    """Parameters for the Tiered Capitulation Z-Score Snapback MPPM(gamma=10) strategy."""
+    """Parameters for the High-Risk Relative-Strength Momentum Breakout & EMA-1h Rider strategy."""
 
-    # Portfolio & order sizing
-    max_positions: int = 3
-    tier_a_pos_frac: float = 0.20
-    tier_b_pos_frac: float = 0.12
-    locked_pos_scale: float = 0.65  # Scale down size once split profit lock triggers
+    # Concentrated high-risk spot-long sizing (0x leverage -> liquidations == 0)
+    max_positions: int = 2
+    base_pos_frac: float = 0.40  # Up to 80% deployed across top 2 momentum leaders
+    locked_pos_scale: float = 0.70  # Trim new entry size to 28% once split profit lock triggers
     order_size_cap_frac: float = 0.245  # Strictly below 25% cap; slices larger orders
     max_tranche_notional_usd: float = 6000.0  # Keep slices under Kraken 1m volume_cap
     min_order_notional_usd: float = 500.0
-    cash_reserve_frac: float = 0.15
+    cash_reserve_frac: float = 0.05
 
-    # Liquidity filter
-    min_vol_5m_usd: float = 15000.0
+    # Liquidity & volume surge filters
+    min_vol_5m_usd: float = 20000.0
+    min_vol_surge_mult: float = 1.50
 
-    # Tier A: Deep Capitulation Snapback (fires across all regimes on extreme flushouts)
-    tier_a_max_z4h: float = -2.50
-    tier_a_max_dev_4h: float = -0.0300
-    tier_a_max_r1h: float = -0.0200
+    # High-Risk Momentum Breakout & Relative-Strength Ignition
+    btc_r4h_floor: float = -0.0400  # Block longs only during severe BTC waterfall crash
+    breakout_lookback_minutes: int = 120  # 2-hour high breakout
+    breakout_tol_frac: float = 0.9990
+    min_r5m: float = 0.0010
+    min_r15m: float = 0.0050
+    min_r1h: float = 0.0120
+    min_rs_1h: float = 0.0100  # Asset 1h outperformance vs BTC
+    min_rs_4h: float = 0.0150  # Asset 4h outperformance vs BTC
+    max_dev_4h: float = 0.0750  # Avoid parabolic exhaustion beyond +7.5% over EMA 4h
 
-    # Tier B: Moderate Flushout Snapback (guarded against macro BTC crash)
-    tier_b_min_btc_r4h: float = -0.0250
-    tier_b_max_z4h: float = -2.40
-    tier_b_max_dev_4h: float = -0.0180
-    tier_b_max_r1h: float = -0.0120
-
-    # Exits & risk controls (wide asymmetric structure calibrated for ~35 bps RT cost)
-    tp_full_pct: float = 0.0600
-    trail_arm_pct: float = 0.0280
-    trail_dist_pct: float = 0.0120
-    locked_trail_dist_pct: float = 0.0085
-    catastrophic_stop_pct: float = 0.0900
-    max_hold_minutes: int = 300
-    cooldown_minutes: int = 120
+    # Exits: ride winners via EMA-1h trend + wide trail, cut failed breakouts fast
+    tp_full_pct: float = 0.1200
+    trail_arm_pct: float = 0.0300
+    trail_dist_pct: float = 0.0150
+    locked_trail_dist_pct: float = 0.0100
+    hard_stop_pct: float = 0.0300
+    ema1h_exit_min_hold_minutes: int = 30
+    ema1h_exit_buffer: float = 0.9960
+    max_hold_minutes: int = 480
+    cooldown_minutes: int = 60
 
     # Split-level MPPM(gamma=10) risk guards
-    split_profit_lock_ret: float = 0.0040
-    split_drawdown_brake_ret: float = -0.0150
-    drawdown_pause_minutes: int = 90
+    split_profit_lock_ret: float = 0.0150
+    split_drawdown_brake_ret: float = -0.0350
+    drawdown_pause_minutes: int = 45
 
     # Execution cadence
     poll_interval_sec: int = 60

@@ -96,30 +96,34 @@ class TestGarudaBot(unittest.TestCase):
 
     def test_exits_and_deadline_flatten(self) -> None:
         cfg = StrategyConfig()
-        t0 = datetime(2026, 12, 22, 20, 0, 0, tzinfo=timezone.utc)
+        t0 = datetime(2026, 12, 23, 3, 30, 0, tzinfo=timezone.utc)
         tracked = {
-            "BTC-USD": TrackedPosition("BTC-USD", entry_price=50000.0, peak_price=51600.0, opened_ts=t0.timestamp() - 600),
+            "BTC-USD": TrackedPosition("BTC-USD", entry_price=50000.0, peak_price=52000.0, opened_ts=t0.timestamp() - 600),
             "ETH-USD": TrackedPosition("ETH-USD", entry_price=1500.0, peak_price=1500.0, opened_ts=t0.timestamp() - 600),
-            "SOL-USD": TrackedPosition("SOL-USD", entry_price=100.0, peak_price=100.0, opened_ts=t0.timestamp() - 600),
-            "ADA-USD": TrackedPosition("ADA-USD", entry_price=1.0, peak_price=1.0, opened_ts=t0.timestamp() - 310 * 60),
+            "SOL-USD": TrackedPosition("SOL-USD", entry_price=100.0, peak_price=101.0, opened_ts=t0.timestamp() - 2400),
+            "ADA-USD": TrackedPosition("ADA-USD", entry_price=1.0, peak_price=1.01, opened_ts=t0.timestamp() - 490 * 60),
+            "XMR-USD": TrackedPosition("XMR-USD", entry_price=100.0, peak_price=102.0, opened_ts=t0.timestamp() - 2400),
         }
-        # BTC: peak +3.2% (>= 2.8% arm), pullback from 51600 -> 50900 is 1.356% (>= 1.2%) => trailing_lock
-        # ETH: 1500 -> 1350 is -10.0% (<= -9.0% catastrophic stop) => stop_loss
-        # SOL: 100 -> 98.5 (-1.5% normal noise) => MUST NOT exit early
-        # ADA: held 310m (>= 300m horizon) => time_stop
+        # BTC: peak +4.0% (>= 3.0% arm), pullback 52000 -> 51100 is 1.73% (>= 1.5%) => trailing_lock
+        # ETH: 1500 -> 1450 is -3.33% (<= -3.0% hard stop) => stop_loss
+        # SOL: held 40m (>= 30m) and price 99.0 < ema1h 100.0 * 0.996 => ema1h_momentum_loss
+        # ADA: held 490m (>= 480m) => time_stop
+        # XMR: above ema1h, healthy runner (+2%) => stays open
         acts = evaluate_exits(
-            positions={"BTC-USD": 0.2, "ETH-USD": 5.0, "SOL-USD": 50.0, "ADA-USD": 1000.0},
+            positions={"BTC-USD": 0.2, "ETH-USD": 5.0, "SOL-USD": 50.0, "ADA-USD": 1000.0, "XMR-USD": 10.0},
             tracked=tracked,
-            prices={"BTC-USD": 50900.0, "ETH-USD": 1350.0, "SOL-USD": 98.5, "ADA-USD": 1.01},
+            prices={"BTC-USD": 51100.0, "ETH-USD": 1450.0, "SOL-USD": 99.0, "ADA-USD": 1.01, "XMR-USD": 102.0},
             now_utc=t0,
             split_profit_locked=False,
             cfg=cfg,
+            ema1h_by_sym={"SOL-USD": 100.0, "XMR-USD": 100.5, "ADA-USD": 1.00},
         )
         reasons = {a.symbol: a.reason for a in acts}
         self.assertEqual(reasons["BTC-USD"], "trailing_lock")
         self.assertEqual(reasons["ETH-USD"], "stop_loss")
+        self.assertEqual(reasons["SOL-USD"], "ema1h_momentum_loss")
         self.assertEqual(reasons["ADA-USD"], "time_stop")
-        self.assertNotIn("SOL-USD", reasons)
+        self.assertNotIn("XMR-USD", reasons)
 
         flat_acts = evaluate_exits(
             positions={"BTC-USD": 0.2},
@@ -131,21 +135,25 @@ class TestGarudaBot(unittest.TestCase):
         )
         self.assertEqual(flat_acts[0].reason, "deadline_flatten")
 
-    def test_tier_a_deep_capitulation_signal(self) -> None:
+    def test_hr_momentum_breakout_signal_and_sizing(self) -> None:
         cfg = StrategyConfig()
-        # 460 flat bars around 100.0, sharp capitulation to 95.5 over 35m, then green 5m bar (+0.4%)
-        base = [100.0] * 460
-        dump = [100.0 - 0.13 * i for i in range(1, 36)]  # ends at 95.45
-        turn = [dump[-1] + 0.08 * i for i in range(1, 6)]  # 5m green bar: 95.45 -> 95.85 (r5m > 0)
-        zec_prices = base + dump + turn  # 500 bars
-        # Even during a BTC macro crash (-4% over 4h), Tier A must still fire
-        btc_crash = [50000.0] * 250 + [50000.0 * (1.0 - 0.00016 * i) for i in range(1, 251)]
+        # 500 bars: flat base 100.0, steady 4h uptrend +3.2%, then explosive 15m breakout +1.2% with 2.5x volume surge
+        base = [100.0] * 300
+        climb = [100.0 + 0.015 * i for i in range(1, 185)]  # ends at 102.76
+        surge = [climb[-1] + 0.08 * i for i in range(1, 17)]  # 16 bars: ends at 104.04 (+1.25% 15m, +4.0% 4h)
+        xmr_prices = base + climb + surge  # 500 bars
+        xmr_candles = _make_candles(xmr_prices, vol_usd=10000.0)
+        # Boost trailing 5m volume to 30000/min => 150k 5m vol vs ~54k avg (~2.8x surge)
+        xmr_candles = xmr_candles[:-5] + [
+            Candle(c.open_time_ms, c.open, c.high, c.low, c.close, 30000.0) for c in xmr_candles[-5:]
+        ]
 
+        btc_flat = [50000.0] * 500
         candles = {
-            "BTC-USD": _make_candles(btc_crash),
-            "ZEC-USD": _make_candles(zec_prices),
+            "BTC-USD": _make_candles(btc_flat),
+            "XMR-USD": xmr_candles,
         }
-        now_utc = datetime(2026, 12, 23, 3, 0, 0, tzinfo=timezone.utc)
+        now_utc = datetime(2026, 12, 23, 3, 30, 0, tzinfo=timezone.utc)
         acts = evaluate_entries(
             candles_by_sym=candles,
             positions={},
@@ -158,40 +166,21 @@ class TestGarudaBot(unittest.TestCase):
             cfg=cfg,
         )
         self.assertEqual(len(acts), 1)
-        self.assertEqual(acts[0].symbol, "ZEC-USD")
-        self.assertEqual(acts[0].engine, "cap_tier_a")
-        self.assertAlmostEqual(acts[0].target_notional_usd, 20000.0, places=2)
+        self.assertEqual(acts[0].symbol, "XMR-USD")
+        self.assertEqual(acts[0].engine, "hr_momentum_breakout")
+        self.assertAlmostEqual(acts[0].target_notional_usd, 40000.0, places=2)
 
-        # Falling knife (red 5m bar) must NOT fire
-        knife = base + dump + [dump[-1] - 0.05 * i for i in range(1, 6)]
-        candles["ZEC-USD"] = _make_candles(knife)
-        no_acts = evaluate_entries(
-            candles_by_sym=candles,
-            positions={},
-            last_exit_ts={},
-            equity=100000.0,
-            cash=100000.0,
-            now_utc=now_utc,
-            split_return=0.0,
-            drawdown_paused_until_ts=0.0,
-            cfg=cfg,
-        )
-        self.assertEqual(no_acts, [])
-
-    def test_tier_b_moderate_flushout_and_btc_crash_guard(self) -> None:
+    def test_hr_momentum_blocks_btc_crash_and_low_volume(self) -> None:
         cfg = StrategyConfig()
-        # Moderate flushout (~-2.1% below EMA 4h, ~-2.1% 1h drop, z4 <= -2.4, green 5m bar)
-        base = [100.0] * 465
-        flush = [100.0 - 0.08 * i for i in range(1, 31)]  # ends at 97.60
-        turn = [flush[-1] + 0.04 * i for i in range(1, 6)]  # ends at 97.80 (r5m > 0)
-        near_prices = base + flush + turn  # 500 bars
-
-        btc_calm = [50000.0] * 500
-        btc_crash = [50000.0] * 250 + [50000.0 * (1.0 - 0.00016 * i) for i in range(1, 251)]  # -4% over 4h
-
-        now_utc = datetime(2026, 12, 23, 3, 0, 0, tzinfo=timezone.utc)
-        acts_calm = evaluate_entries(
-            candles_by_sym={"BTC-USD": _make_candles(btc_calm), "NEAR-USD": _make_candles(near_prices)},
+        base = [100.0] * 300
+        climb = [100.0 + 0.015 * i for i in range(1, 185)]
+        surge = [climb[-1] + 0.08 * i for i in range(1, 17)]
+        xmr_prices = base + climb + surge
+        # Flat volume (no 1.5x surge) must be rejected
+        xmr_flat_vol = _make_candles(xmr_prices, vol_usd=10000.0)
+        now_utc = datetime(2026, 12, 23, 3, 30, 0, tzinfo=timezone.utc)
+        no_vol_acts = evaluate_entries(
+            candles_by_sym={"BTC-USD": _make_candles([50000.0] * 500), "XMR-USD": xmr_flat_vol},
             positions={},
             last_exit_ts={},
             equity=100000.0,
@@ -201,14 +190,15 @@ class TestGarudaBot(unittest.TestCase):
             drawdown_paused_until_ts=0.0,
             cfg=cfg,
         )
-        self.assertEqual(len(acts_calm), 1)
-        self.assertEqual(acts_calm[0].symbol, "NEAR-USD")
-        self.assertEqual(acts_calm[0].engine, "cap_tier_b")
-        self.assertAlmostEqual(acts_calm[0].target_notional_usd, 12000.0, places=2)
+        self.assertEqual(no_vol_acts, [])
 
-        # Under BTC crash (< -2.5% 4h), Tier B must be blocked
-        acts_crash = evaluate_entries(
-            candles_by_sym={"BTC-USD": _make_candles(btc_crash), "NEAR-USD": _make_candles(near_prices)},
+        # Severe BTC crash (-5% over 4h) must block entries even with volume surge
+        xmr_surge_vol = xmr_flat_vol[:-5] + [
+            Candle(c.open_time_ms, c.open, c.high, c.low, c.close, 30000.0) for c in xmr_flat_vol[-5:]
+        ]
+        btc_crash = [50000.0] * 250 + [50000.0 * (1.0 - 0.00022 * i) for i in range(1, 251)]
+        crash_acts = evaluate_entries(
+            candles_by_sym={"BTC-USD": _make_candles(btc_crash), "XMR-USD": xmr_surge_vol},
             positions={},
             last_exit_ts={},
             equity=100000.0,
@@ -218,7 +208,7 @@ class TestGarudaBot(unittest.TestCase):
             drawdown_paused_until_ts=0.0,
             cfg=cfg,
         )
-        self.assertEqual(acts_crash, [])
+        self.assertEqual(crash_acts, [])
 
     def test_volume_cap_fallback_buy_and_sell(self) -> None:
         from bot.market_data import MarketDataClient

@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/predicted-crypto-race-01/mikhakrm-glitch/predicted-garuda-bot/rank.svg)](https://make.fun/bounty/predicted-crypto-race-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=predicted-crypto-race-01)
 [![reward](https://make.fun/badge/predicted-crypto-race-01/mikhakrm-glitch/predicted-garuda-bot/reward.svg)](https://make.fun/bounty/predicted-crypto-race-01?utm_source=github&utm_medium=readme&utm_campaign=predicted-crypto-race-01)
 
-Tiered Capitulation Z-Score Snapback MPPM(gamma=10) autonomous crypto trading bot for [predicted.gg](https://predicted.gg/a/garuda-alpha-quant) combining 4-hour rolling Z-score and EMA deviation flushout detection (Tier A deep capitulation + Tier B BTC-guarded moderate flushout) with liquidity gating, 25% cap-aware order slicing, wide asymmetric exits (5h horizon, +6% TP, +2.8%/1.2% trailing profit lock, -9% catastrophic stop), and split-level risk guards.
+High-Risk Relative-Strength Momentum Breakout & EMA-1h Trend Rider crypto trading bot for [predicted.gg](https://predicted.gg/a/garuda-alpha-quant) scanning 24 liquid crypto pairs for 2-hour high breakouts with volume surge, multi-timeframe EMA alignment (`EMA15m > EMA1h > EMA4h`), relative-strength outperformance vs BTC, concentrated 2×40% spot-long sizing (`size_cap`-sliced, 0x leverage), and EMA-1h trend-riding exits with wide trailing profit lock.
 
 ## Architecture
 
