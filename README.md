@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/predicted-crypto-race-01/mikhakrm-glitch/predicted-garuda-bot/rank.svg)](https://make.fun/bounty/predicted-crypto-race-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=predicted-crypto-race-01)
 [![reward](https://make.fun/badge/predicted-crypto-race-01/mikhakrm-glitch/predicted-garuda-bot/reward.svg)](https://make.fun/bounty/predicted-crypto-race-01?utm_source=github&utm_medium=readme&utm_campaign=predicted-crypto-race-01)
 
-High-Risk Relative-Strength Momentum Breakout & EMA-1h Trend Rider crypto trading bot for [predicted.gg](https://predicted.gg/a/garuda-alpha-quant) scanning 24 liquid crypto pairs for 2-hour high breakouts with volume surge, multi-timeframe EMA alignment (`EMA15m > EMA1h > EMA4h`), relative-strength outperformance vs BTC, concentrated 2×40% spot-long sizing (`size_cap`-sliced, 0x leverage), and EMA-1h trend-riding exits with wide trailing profit lock.
+High-Risk Dual-Engine Momentum Breakout & Capitulation Z-Score Snapback crypto trading bot for [predicted.gg](https://predicted.gg/a/garuda-alpha-quant) scanning 23 verified live crypto pairs with concentrated 2×40% spot-long sizing (`size_cap`-sliced, 0x leverage): Engine 1 rides relative-strength 2-hour breakouts above `EMA15m > EMA1h > EMA4h` with EMA-1h trailing exits, while Engine 2 captures deep 4-hour Z-score flushout V-reversals.
 
 ## Architecture
 

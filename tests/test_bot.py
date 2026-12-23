@@ -100,19 +100,19 @@ class TestGarudaBot(unittest.TestCase):
         tracked = {
             "BTC-USD": TrackedPosition("BTC-USD", entry_price=50000.0, peak_price=52000.0, opened_ts=t0.timestamp() - 600),
             "ETH-USD": TrackedPosition("ETH-USD", entry_price=1500.0, peak_price=1500.0, opened_ts=t0.timestamp() - 600),
-            "SOL-USD": TrackedPosition("SOL-USD", entry_price=100.0, peak_price=101.0, opened_ts=t0.timestamp() - 2400),
-            "ADA-USD": TrackedPosition("ADA-USD", entry_price=1.0, peak_price=1.01, opened_ts=t0.timestamp() - 490 * 60),
-            "STRK-USD": TrackedPosition("STRK-USD", entry_price=100.0, peak_price=102.0, opened_ts=t0.timestamp() - 2400),
+            "SOL-USD": TrackedPosition("SOL-USD", entry_price=100.0, peak_price=101.0, opened_ts=t0.timestamp() - 3000),
+            "ADA-USD": TrackedPosition("ADA-USD", entry_price=1.0, peak_price=1.01, opened_ts=t0.timestamp() - 370 * 60),
+            "STRK-USD": TrackedPosition("STRK-USD", entry_price=100.0, peak_price=101.5, opened_ts=t0.timestamp() - 3000),
         }
-        # BTC: peak +4.0% (>= 3.0% arm), pullback 52000 -> 51100 is 1.73% (>= 1.5%) => trailing_lock
-        # ETH: 1500 -> 1450 is -3.33% (<= -3.0% hard stop) => stop_loss
-        # SOL: held 40m (>= 30m) and price 99.0 < ema1h 100.0 * 0.996 => ema1h_momentum_loss
-        # ADA: held 490m (>= 480m) => time_stop
-        # STRK: above ema1h, healthy runner (+2%) => stays open
+        # BTC: peak +4.0% (>= 2.2% arm), pullback 52000 -> 51100 is 1.73% (>= 1.1%) => trailing_lock
+        # ETH: 1500 -> 1450 is -3.33% (<= -2.8% hard stop) => stop_loss
+        # SOL: held 50m (>= 45m) and price 99.0 < ema1h 100.0 * 0.994 => ema1h_momentum_loss
+        # ADA: held 370m (>= 360m) => time_stop
+        # STRK: above ema1h, healthy runner (+1.5%) => stays open
         acts = evaluate_exits(
             positions={"BTC-USD": 0.2, "ETH-USD": 5.0, "SOL-USD": 50.0, "ADA-USD": 1000.0, "STRK-USD": 10.0},
             tracked=tracked,
-            prices={"BTC-USD": 51100.0, "ETH-USD": 1450.0, "SOL-USD": 99.0, "ADA-USD": 1.01, "STRK-USD": 102.0},
+            prices={"BTC-USD": 51100.0, "ETH-USD": 1450.0, "SOL-USD": 99.0, "ADA-USD": 1.01, "STRK-USD": 101.5},
             now_utc=t0,
             split_profit_locked=False,
             cfg=cfg,
@@ -168,7 +168,7 @@ class TestGarudaBot(unittest.TestCase):
         self.assertEqual(len(acts), 1)
         self.assertEqual(acts[0].symbol, "STRK-USD")
         self.assertEqual(acts[0].engine, "hr_momentum_breakout")
-        self.assertAlmostEqual(acts[0].target_notional_usd, 40000.0, places=2)
+        self.assertAlmostEqual(acts[0].target_notional_usd, 48000.0, places=2)
 
     def test_hr_momentum_blocks_btc_crash_and_low_volume(self) -> None:
         cfg = StrategyConfig()
@@ -176,11 +176,11 @@ class TestGarudaBot(unittest.TestCase):
         climb = [100.0 + 0.015 * i for i in range(1, 185)]
         surge = [climb[-1] + 0.08 * i for i in range(1, 17)]
         strk_prices = base + climb + surge
-        # Flat volume (no 1.5x surge) must be rejected
-        strk_flat_vol = _make_candles(strk_prices, vol_usd=10000.0)
+        # Illiquid pair (< $15k / 5m) must be rejected
+        strk_low_vol = _make_candles(strk_prices, vol_usd=1000.0)
         now_utc = datetime(2026, 12, 23, 3, 30, 0, tzinfo=timezone.utc)
         no_vol_acts = evaluate_entries(
-            candles_by_sym={"BTC-USD": _make_candles([50000.0] * 500), "STRK-USD": strk_flat_vol},
+            candles_by_sym={"BTC-USD": _make_candles([50000.0] * 500), "STRK-USD": strk_low_vol},
             positions={},
             last_exit_ts={},
             equity=100000.0,
@@ -192,11 +192,9 @@ class TestGarudaBot(unittest.TestCase):
         )
         self.assertEqual(no_vol_acts, [])
 
-        # Severe BTC crash (-5% over 4h) must block entries even with volume surge
-        strk_surge_vol = strk_flat_vol[:-5] + [
-            Candle(c.open_time_ms, c.open, c.high, c.low, c.close, 30000.0) for c in strk_flat_vol[-5:]
-        ]
-        btc_crash = [50000.0] * 250 + [50000.0 * (1.0 - 0.00022 * i) for i in range(1, 251)]
+        # Severe BTC crash (-6% over 4h) must block momentum breakout entries
+        strk_surge_vol = _make_candles(strk_prices, vol_usd=30000.0)
+        btc_crash = [50000.0] * 250 + [50000.0 * (1.0 - 0.00028 * i) for i in range(1, 251)]
         crash_acts = evaluate_entries(
             candles_by_sym={"BTC-USD": _make_candles(btc_crash), "STRK-USD": strk_surge_vol},
             positions={},
@@ -209,6 +207,47 @@ class TestGarudaBot(unittest.TestCase):
             cfg=cfg,
         )
         self.assertEqual(crash_acts, [])
+
+    def test_hr_dual_snapback_engine_entry_and_exit_isolation(self) -> None:
+        cfg = StrategyConfig()
+        # Deep flushout + green 5m turn triggers hr_cap_tier_a at 48% high-risk sizing
+        base = [100.0] * 460
+        dump = [100.0 - 0.13 * i for i in range(1, 36)]
+        turn = [dump[-1] + 0.08 * i for i in range(1, 6)]
+        zec_prices = base + dump + turn
+        now_utc = datetime(2026, 12, 23, 7, 0, 0, tzinfo=timezone.utc)
+        acts = evaluate_entries(
+            candles_by_sym={"BTC-USD": _make_candles([50000.0] * 500), "ZEC-USD": _make_candles(zec_prices)},
+            positions={},
+            last_exit_ts={},
+            equity=100000.0,
+            cash=100000.0,
+            now_utc=now_utc,
+            split_return=0.0,
+            drawdown_paused_until_ts=0.0,
+            cfg=cfg,
+        )
+        self.assertEqual(len(acts), 1)
+        self.assertEqual(acts[0].symbol, "ZEC-USD")
+        self.assertEqual(acts[0].engine, "hr_cap_tier_a")
+        self.assertAlmostEqual(acts[0].target_notional_usd, 48000.0, places=2)
+
+        # Snapback position must NOT exit on -3% (momentum SL) or ema1h loss
+        tracked = {
+            "ZEC-USD": TrackedPosition(
+                "ZEC-USD", entry_price=100.0, peak_price=100.0, opened_ts=now_utc.timestamp() - 3600, engine="hr_cap_tier_a"
+            )
+        }
+        exits = evaluate_exits(
+            positions={"ZEC-USD": 100.0},
+            tracked=tracked,
+            prices={"ZEC-USD": 96.0},
+            now_utc=now_utc,
+            split_profit_locked=False,
+            cfg=cfg,
+            ema1h_by_sym={"ZEC-USD": 101.0},
+        )
+        self.assertEqual(exits, [])
 
     def test_volume_cap_fallback_buy_and_sell(self) -> None:
         from bot.market_data import MarketDataClient

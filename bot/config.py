@@ -94,47 +94,65 @@ BINANCE_TO_SYMBOL: dict[str, str] = {
 
 @dataclass(frozen=True)
 class StrategyConfig:
-    """Parameters for the High-Risk Relative-Strength Momentum Breakout & EMA-1h Rider strategy."""
+    """Parameters for the Tournament High-Risk Active Momentum + Capitulation Snapback strategy."""
 
-    # Concentrated high-risk spot-long sizing (0x leverage -> liquidations == 0)
+    # Maximum-conviction spot-long sizing (0x leverage -> liquidations == 0)
     max_positions: int = 2
-    base_pos_frac: float = 0.40  # Up to 80% deployed across top 2 momentum leaders
-    locked_pos_scale: float = 0.70  # Trim new entry size to 28% once split profit lock triggers
+    base_pos_frac: float = 0.48  # Up to 96% equity deployed across top 2 live leaders
+    locked_pos_scale: float = 0.80  # Keep strong conviction even after split profit lock
     order_size_cap_frac: float = 0.245  # Strictly below 25% cap; slices larger orders
     max_tranche_notional_usd: float = 6000.0  # Keep slices under Kraken 1m volume_cap
     min_order_notional_usd: float = 500.0
-    cash_reserve_frac: float = 0.05
+    cash_reserve_frac: float = 0.02
 
-    # Liquidity & volume surge filters
-    min_vol_5m_usd: float = 20000.0
-    min_vol_surge_mult: float = 1.50
+    # Liquidity filter (no rigid volume-spike bottleneck in thin Asia/London transitions)
+    min_vol_5m_usd: float = 15000.0
+    min_vol_surge_mult: float = 0.00  # Disabled rigid 5m spike wall; pure price + liquidity momentum
 
-    # High-Risk Momentum Breakout & Relative-Strength Ignition
-    btc_r4h_floor: float = -0.0400  # Block longs only during severe BTC waterfall crash
-    breakout_lookback_minutes: int = 120  # 2-hour high breakout
-    breakout_tol_frac: float = 0.9990
-    min_r5m: float = 0.0010
-    min_r15m: float = 0.0050
-    min_r1h: float = 0.0120
-    min_rs_1h: float = 0.0100  # Asset 1h outperformance vs BTC
-    min_rs_4h: float = 0.0150  # Asset 4h outperformance vs BTC
-    max_dev_4h: float = 0.0750  # Avoid parabolic exhaustion beyond +7.5% over EMA 4h
+    # Engine 1: Active High-Risk Momentum Leader Breakout
+    btc_r4h_floor: float = -0.0500
+    breakout_lookback_minutes: int = 60  # 1-hour high breakout/press for fast leader capture
+    breakout_tol_frac: float = 0.9970
+    min_r5m: float = 0.0000
+    min_r15m: float = 0.0025
+    min_r1h: float = 0.0050
+    min_rs_1h: float = 0.0025
+    min_rs_4h: float = -0.0150  # Allow fresh 1h leadership reversals even if 4h lagged
+    max_dev_4h: float = 0.0850
 
-    # Exits: ride winners via EMA-1h trend + wide trail, cut failed breakouts fast
-    tp_full_pct: float = 0.1200
-    trail_arm_pct: float = 0.0300
-    trail_dist_pct: float = 0.0150
-    locked_trail_dist_pct: float = 0.0100
-    hard_stop_pct: float = 0.0300
-    ema1h_exit_min_hold_minutes: int = 30
-    ema1h_exit_buffer: float = 0.9960
-    max_hold_minutes: int = 480
-    cooldown_minutes: int = 60
+    # Engine 2: High-Risk Capitulation Z-Score Snapback (captures flushout V-reversals)
+    cap_a_max_z4h: float = -2.40
+    cap_a_max_dev_4h: float = -0.0250
+    cap_a_max_r1h: float = -0.0160
+    cap_b_min_btc_r4h: float = -0.0300
+    cap_b_max_z4h: float = -2.25
+    cap_b_max_dev_4h: float = -0.0160
+    cap_b_max_r1h: float = -0.0100
 
-    # Split-level MPPM(gamma=10) risk guards
-    split_profit_lock_ret: float = 0.0150
-    split_drawdown_brake_ret: float = -0.0350
-    drawdown_pause_minutes: int = 45
+    # Engine 1 (Momentum) exits: let big runners fly, rotate out stalled leaders after 45m
+    tp_full_pct: float = 0.1500
+    trail_arm_pct: float = 0.0220
+    trail_dist_pct: float = 0.0110
+    locked_trail_dist_pct: float = 0.0085
+    hard_stop_pct: float = 0.0280
+    ema1h_exit_min_hold_minutes: int = 45
+    ema1h_exit_buffer: float = 0.9940
+    max_hold_minutes: int = 360
+
+    # Engine 2 (Snapback) exits: wide asymmetric structure (no noise SL)
+    snap_tp_full_pct: float = 0.0800
+    snap_trail_arm_pct: float = 0.0250
+    snap_trail_dist_pct: float = 0.0110
+    snap_locked_trail_dist_pct: float = 0.0085
+    snap_hard_stop_pct: float = 0.0800
+    snap_max_hold_minutes: int = 240
+
+    cooldown_minutes: int = 20
+
+    # Split-level MPPM(gamma=10) risk guards (non-blocking during final push)
+    split_profit_lock_ret: float = 0.0250
+    split_drawdown_brake_ret: float = -0.1500
+    drawdown_pause_minutes: int = 15
 
     # Execution cadence
     poll_interval_sec: int = 60

@@ -109,7 +109,7 @@ def evaluate_exits(
     cfg: StrategyConfig,
     ema1h_by_sym: dict[str, float] | None = None,
 ) -> list[TradeAction]:
-    """Evaluate open positions for hard SL, full TP, trailing lock, EMA-1h momentum loss, or flatten."""
+    """Evaluate open positions with engine-specific exits (EMA-1h rider for momentum, wide horizon for snapback)."""
     actions: list[TradeAction] = []
     if now_utc >= FLATTEN_UTC or now_utc >= RACE_END_UTC:
         for sym, qty in sorted(positions.items()):
@@ -118,7 +118,6 @@ def evaluate_exits(
         return actions
 
     now_ts = now_utc.timestamp()
-    active_trail = cfg.locked_trail_dist_pct if split_profit_locked else cfg.trail_dist_pct
     ema_map = ema1h_by_sym or {}
 
     for sym, qty in sorted(positions.items()):
@@ -141,18 +140,31 @@ def evaluate_exits(
         best_ret = meta.peak_price / meta.entry_price - 1.0
         draw_from_peak = (meta.peak_price - px) / meta.peak_price
         age_min = (now_ts - meta.opened_ts) / 60.0
-        ema1h = ema_map.get(sym, 0.0)
+        is_snap = meta.engine in ("hr_cap_tier_a", "hr_cap_tier_b")
 
-        if ret <= -cfg.hard_stop_pct:
-            actions.append(TradeAction(symbol=sym, side="sell", reason="stop_loss", sell_fraction=1.0))
-        elif ret >= cfg.tp_full_pct:
-            actions.append(TradeAction(symbol=sym, side="sell", reason="take_profit_full", sell_fraction=1.0))
-        elif best_ret >= cfg.trail_arm_pct and draw_from_peak >= active_trail:
-            actions.append(TradeAction(symbol=sym, side="sell", reason="trailing_lock", sell_fraction=1.0))
-        elif ema1h > 0.0 and age_min >= cfg.ema1h_exit_min_hold_minutes and px < ema1h * cfg.ema1h_exit_buffer:
-            actions.append(TradeAction(symbol=sym, side="sell", reason="ema1h_momentum_loss", sell_fraction=1.0))
-        elif age_min >= cfg.max_hold_minutes:
-            actions.append(TradeAction(symbol=sym, side="sell", reason="time_stop", sell_fraction=1.0))
+        if is_snap:
+            active_trail = cfg.snap_locked_trail_dist_pct if split_profit_locked else cfg.snap_trail_dist_pct
+            if ret <= -cfg.snap_hard_stop_pct:
+                actions.append(TradeAction(symbol=sym, side="sell", reason="stop_loss", sell_fraction=1.0))
+            elif ret >= cfg.snap_tp_full_pct:
+                actions.append(TradeAction(symbol=sym, side="sell", reason="take_profit_full", sell_fraction=1.0))
+            elif best_ret >= cfg.snap_trail_arm_pct and draw_from_peak >= active_trail:
+                actions.append(TradeAction(symbol=sym, side="sell", reason="trailing_lock", sell_fraction=1.0))
+            elif age_min >= cfg.snap_max_hold_minutes:
+                actions.append(TradeAction(symbol=sym, side="sell", reason="time_stop", sell_fraction=1.0))
+        else:
+            active_trail = cfg.locked_trail_dist_pct if split_profit_locked else cfg.trail_dist_pct
+            ema1h = ema_map.get(sym, 0.0)
+            if ret <= -cfg.hard_stop_pct:
+                actions.append(TradeAction(symbol=sym, side="sell", reason="stop_loss", sell_fraction=1.0))
+            elif ret >= cfg.tp_full_pct:
+                actions.append(TradeAction(symbol=sym, side="sell", reason="take_profit_full", sell_fraction=1.0))
+            elif best_ret >= cfg.trail_arm_pct and draw_from_peak >= active_trail:
+                actions.append(TradeAction(symbol=sym, side="sell", reason="trailing_lock", sell_fraction=1.0))
+            elif ema1h > 0.0 and age_min >= cfg.ema1h_exit_min_hold_minutes and px < ema1h * cfg.ema1h_exit_buffer:
+                actions.append(TradeAction(symbol=sym, side="sell", reason="ema1h_momentum_loss", sell_fraction=1.0))
+            elif age_min >= cfg.max_hold_minutes:
+                actions.append(TradeAction(symbol=sym, side="sell", reason="time_stop", sell_fraction=1.0))
     return actions
 
 
@@ -167,7 +179,7 @@ def evaluate_entries(
     drawdown_paused_until_ts: float,
     cfg: StrategyConfig,
 ) -> list[TradeAction]:
-    """Generate ranked High-Risk Relative-Strength Momentum Breakout buy actions."""
+    """Generate ranked High-Risk Dual Momentum Breakout + Capitulation Snapback buy actions."""
     if now_utc >= FLATTEN_UTC or now_utc >= RACE_END_UTC:
         return []
     now_ts = now_utc.timestamp()
@@ -185,8 +197,6 @@ def evaluate_entries(
         return []
     btc_r1h = btc_closes[-1] / btc_closes[-61] - 1.0
     btc_r4h = btc_closes[-1] / btc_closes[-241] - 1.0
-    if btc_r4h < cfg.btc_r4h_floor:
-        return []
 
     size_scale = cfg.locked_pos_scale if split_return >= cfg.split_profit_lock_ret else 1.0
     pos_frac = cfg.base_pos_frac * size_scale
@@ -204,29 +214,21 @@ def evaluate_entries(
         if len(cs) < 485:
             continue
 
-        # 5-minute volume vs trailing 2-hour average 5-minute volume
         vol_5m_usd = sum(c.quote_volume_usd for c in cs[-5:])
         if vol_5m_usd < cfg.min_vol_5m_usd:
             continue
         vol_2h_usd = sum(c.quote_volume_usd for c in cs[-120:])
         avg_5m_vol = vol_2h_usd / 24.0
-        if avg_5m_vol <= 0.0 or (vol_5m_usd / avg_5m_vol) < cfg.min_vol_surge_mult:
-            continue
 
         closes = [c.close for c in cs]
         px = closes[-1]
         if px <= 0.0 or closes[-6] <= 0.0 or closes[-16] <= 0.0 or closes[-61] <= 0.0 or closes[-241] <= 0.0:
             continue
 
-        # Prior N-minute high breakout (excluding trailing 5m ignition bar)
-        prev_hi = max(c.high for c in cs[-(lb_min + 5) : -5])
-        if prev_hi <= 0.0 or px < prev_hi * cfg.breakout_tol_frac:
-            continue
-
         ema15m = compute_ema(closes[-60:], 15)[-1]
         ema1h = compute_ema(closes[-180:], 60)[-1]
         ema4h = compute_ema(closes[-480:], 240)[-1]
-        if ema4h <= 0.0 or not (ema15m > ema1h > ema4h):
+        if ema4h <= 0.0:
             continue
 
         r5m = px / closes[-6] - 1.0
@@ -237,16 +239,38 @@ def evaluate_entries(
         rs_1h = r1h - btc_r1h
         rs_4h = r4h - btc_r4h
 
+        # Engine 1: Active High-Risk Momentum Leader Breakout (px > EMA15m > EMA1h + 1h high press)
+        prev_hi = max(c.high for c in cs[-(lb_min + 5) : -5])
+        vol_ok = cfg.min_vol_surge_mult <= 0.0 or (avg_5m_vol > 0.0 and (vol_5m_usd / avg_5m_vol) >= cfg.min_vol_surge_mult)
         if (
-            r5m > cfg.min_r5m
+            btc_r4h >= cfg.btc_r4h_floor
+            and vol_ok
+            and prev_hi > 0.0
+            and px >= prev_hi * cfg.breakout_tol_frac
+            and (px > ema15m > ema1h)
+            and r5m >= cfg.min_r5m
             and r15m >= cfg.min_r15m
             and r1h >= cfg.min_r1h
             and rs_1h >= cfg.min_rs_1h
             and rs_4h >= cfg.min_rs_4h
             and dev4 <= cfg.max_dev_4h
         ):
-            score = rs_1h * 1.5 + rs_4h * 0.5 + r15m * 2.0
+            score = rs_1h * 1.5 + r15m * 2.0 + rs_4h * 0.5 + (0.01 if ema1h > ema4h else 0.0)
             candidates.append((score, "hr_momentum_breakout", sym))
+            continue
+
+        # Engine 2: High-Risk Capitulation Z-Score Snapback (active during dumps/flushouts)
+        if r5m > 0.0:
+            z4 = compute_rolling_zscore_4h(closes)
+            if z4 <= cfg.cap_a_max_z4h and dev4 <= cfg.cap_a_max_dev_4h and r1h <= cfg.cap_a_max_r1h:
+                candidates.append((abs(dev4) + 1.0, "hr_cap_tier_a", sym))
+            elif (
+                btc_r4h >= cfg.cap_b_min_btc_r4h
+                and z4 <= cfg.cap_b_max_z4h
+                and dev4 <= cfg.cap_b_max_dev_4h
+                and r1h <= cfg.cap_b_max_r1h
+            ):
+                candidates.append((abs(dev4) + 0.5, "hr_cap_tier_b", sym))
 
     candidates.sort(reverse=True)
     slots_left = cfg.max_positions - len(positions)
