@@ -45,7 +45,6 @@ VALIDATED_UNIVERSE: tuple[str, ...] = (
     "PAXG-USD",
     "PEPE-USD",
     "NIGHT-USD",
-    "XMR-USD",
 )
 
 # High-liquidity Tier-1 trading universe for active execution (tight Kraken spreads).
@@ -57,7 +56,7 @@ TIER1_DIP_SYMBOLS: tuple[str, ...] = (
     "LINK-USD",
 )
 
-# Active high-beta liquid momentum universe (24 validated pairs; excludes PAXG & thin NIGHT/QNT).
+# Active high-beta liquid momentum universe (23 verified live Binance + Kraken pairs; excludes delisted XMR, PAXG, thin NIGHT/QNT).
 CATCHUP_SYMBOLS: tuple[str, ...] = (
     "BTC-USD",
     "ETH-USD",
@@ -82,7 +81,6 @@ CATCHUP_SYMBOLS: tuple[str, ...] = (
     "STRK-USD",
     "XLM-USD",
     "PEPE-USD",
-    "XMR-USD",
 )
 
 SYMBOL_TO_BINANCE: dict[str, str] = {

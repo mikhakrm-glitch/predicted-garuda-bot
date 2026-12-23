@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import time
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
@@ -18,6 +19,7 @@ from .config import (
 )
 
 USER_AGENT = "GarudaAlphaQuant/1.0"
+MAX_KLINE_STALE_MS = 15 * 60 * 1000  # Reject delisted/frozen pairs (> 15m stale)
 
 
 @dataclass(frozen=True)
@@ -132,12 +134,13 @@ class MarketDataClient:
     def fetch_klines_1m(self, symbol: str, limit: int = 800) -> list[Candle]:
         """Fetch 1-minute klines from Binance Vision, falling back to Gate.io 1m candlesticks."""
         bsym = SYMBOL_TO_BINANCE.get(symbol)
+        now_ms = int(time.time() * 1000)
         if bsym:
             try:
                 url = f"{self.binance_url}/api/v3/klines?symbol={bsym}&interval=1m&limit={min(1000, max(10, limit))}"
                 rows = _http_get_json(url)
                 if isinstance(rows, list) and rows:
-                    return [
+                    candles = [
                         Candle(
                             open_time_ms=int(r[0]),
                             open=float(r[1]),
@@ -148,6 +151,8 @@ class MarketDataClient:
                         )
                         for r in rows
                     ]
+                    if (now_ms - candles[-1].open_time_ms) <= MAX_KLINE_STALE_MS:
+                        return candles
             except (HTTPError, URLError, ValueError, TimeoutError):
                 pass
 
@@ -157,7 +162,7 @@ class MarketDataClient:
             url = f"{self.gate_url}/api/v4/spot/candlesticks?currency_pair={pair_usdt}&interval=1m&limit={min(1000, max(10, limit))}"
             rows = _http_get_json(url)
             if isinstance(rows, list) and rows:
-                candles: list[Candle] = []
+                candles = []
                 for r in rows:
                     candles.append(
                         Candle(
@@ -170,7 +175,8 @@ class MarketDataClient:
                         )
                     )
                 candles.sort(key=lambda c: c.open_time_ms)
-                return candles
+                if (now_ms - candles[-1].open_time_ms) <= MAX_KLINE_STALE_MS:
+                    return candles
         except (HTTPError, URLError, ValueError, TimeoutError):
             pass
         return []

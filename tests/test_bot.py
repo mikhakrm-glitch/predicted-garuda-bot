@@ -79,7 +79,7 @@ class TestGarudaBot(unittest.TestCase):
         self.assertTrue(all(q * 5000.0 <= 24500.0 + 1e-6 for q in q_slices))
 
     def test_universe_validation(self) -> None:
-        for forbidden in ("EURC-USD", "SOFID-USD", "VVV-USD"):
+        for forbidden in ("EURC-USD", "SOFID-USD", "VVV-USD", "XMR-USD"):
             self.assertNotIn(forbidden, VALIDATED_UNIVERSE)
         for sym in CATCHUP_SYMBOLS:
             self.assertIn(sym, VALIDATED_UNIVERSE)
@@ -102,28 +102,28 @@ class TestGarudaBot(unittest.TestCase):
             "ETH-USD": TrackedPosition("ETH-USD", entry_price=1500.0, peak_price=1500.0, opened_ts=t0.timestamp() - 600),
             "SOL-USD": TrackedPosition("SOL-USD", entry_price=100.0, peak_price=101.0, opened_ts=t0.timestamp() - 2400),
             "ADA-USD": TrackedPosition("ADA-USD", entry_price=1.0, peak_price=1.01, opened_ts=t0.timestamp() - 490 * 60),
-            "XMR-USD": TrackedPosition("XMR-USD", entry_price=100.0, peak_price=102.0, opened_ts=t0.timestamp() - 2400),
+            "STRK-USD": TrackedPosition("STRK-USD", entry_price=100.0, peak_price=102.0, opened_ts=t0.timestamp() - 2400),
         }
         # BTC: peak +4.0% (>= 3.0% arm), pullback 52000 -> 51100 is 1.73% (>= 1.5%) => trailing_lock
         # ETH: 1500 -> 1450 is -3.33% (<= -3.0% hard stop) => stop_loss
         # SOL: held 40m (>= 30m) and price 99.0 < ema1h 100.0 * 0.996 => ema1h_momentum_loss
         # ADA: held 490m (>= 480m) => time_stop
-        # XMR: above ema1h, healthy runner (+2%) => stays open
+        # STRK: above ema1h, healthy runner (+2%) => stays open
         acts = evaluate_exits(
-            positions={"BTC-USD": 0.2, "ETH-USD": 5.0, "SOL-USD": 50.0, "ADA-USD": 1000.0, "XMR-USD": 10.0},
+            positions={"BTC-USD": 0.2, "ETH-USD": 5.0, "SOL-USD": 50.0, "ADA-USD": 1000.0, "STRK-USD": 10.0},
             tracked=tracked,
-            prices={"BTC-USD": 51100.0, "ETH-USD": 1450.0, "SOL-USD": 99.0, "ADA-USD": 1.01, "XMR-USD": 102.0},
+            prices={"BTC-USD": 51100.0, "ETH-USD": 1450.0, "SOL-USD": 99.0, "ADA-USD": 1.01, "STRK-USD": 102.0},
             now_utc=t0,
             split_profit_locked=False,
             cfg=cfg,
-            ema1h_by_sym={"SOL-USD": 100.0, "XMR-USD": 100.5, "ADA-USD": 1.00},
+            ema1h_by_sym={"SOL-USD": 100.0, "STRK-USD": 100.5, "ADA-USD": 1.00},
         )
         reasons = {a.symbol: a.reason for a in acts}
         self.assertEqual(reasons["BTC-USD"], "trailing_lock")
         self.assertEqual(reasons["ETH-USD"], "stop_loss")
         self.assertEqual(reasons["SOL-USD"], "ema1h_momentum_loss")
         self.assertEqual(reasons["ADA-USD"], "time_stop")
-        self.assertNotIn("XMR-USD", reasons)
+        self.assertNotIn("STRK-USD", reasons)
 
         flat_acts = evaluate_exits(
             positions={"BTC-USD": 0.2},
@@ -141,17 +141,17 @@ class TestGarudaBot(unittest.TestCase):
         base = [100.0] * 300
         climb = [100.0 + 0.015 * i for i in range(1, 185)]  # ends at 102.76
         surge = [climb[-1] + 0.08 * i for i in range(1, 17)]  # 16 bars: ends at 104.04 (+1.25% 15m, +4.0% 4h)
-        xmr_prices = base + climb + surge  # 500 bars
-        xmr_candles = _make_candles(xmr_prices, vol_usd=10000.0)
+        strk_prices = base + climb + surge  # 500 bars
+        strk_candles = _make_candles(strk_prices, vol_usd=10000.0)
         # Boost trailing 5m volume to 30000/min => 150k 5m vol vs ~54k avg (~2.8x surge)
-        xmr_candles = xmr_candles[:-5] + [
-            Candle(c.open_time_ms, c.open, c.high, c.low, c.close, 30000.0) for c in xmr_candles[-5:]
+        strk_candles = strk_candles[:-5] + [
+            Candle(c.open_time_ms, c.open, c.high, c.low, c.close, 30000.0) for c in strk_candles[-5:]
         ]
 
         btc_flat = [50000.0] * 500
         candles = {
             "BTC-USD": _make_candles(btc_flat),
-            "XMR-USD": xmr_candles,
+            "STRK-USD": strk_candles,
         }
         now_utc = datetime(2026, 12, 23, 3, 30, 0, tzinfo=timezone.utc)
         acts = evaluate_entries(
@@ -166,7 +166,7 @@ class TestGarudaBot(unittest.TestCase):
             cfg=cfg,
         )
         self.assertEqual(len(acts), 1)
-        self.assertEqual(acts[0].symbol, "XMR-USD")
+        self.assertEqual(acts[0].symbol, "STRK-USD")
         self.assertEqual(acts[0].engine, "hr_momentum_breakout")
         self.assertAlmostEqual(acts[0].target_notional_usd, 40000.0, places=2)
 
@@ -175,12 +175,12 @@ class TestGarudaBot(unittest.TestCase):
         base = [100.0] * 300
         climb = [100.0 + 0.015 * i for i in range(1, 185)]
         surge = [climb[-1] + 0.08 * i for i in range(1, 17)]
-        xmr_prices = base + climb + surge
+        strk_prices = base + climb + surge
         # Flat volume (no 1.5x surge) must be rejected
-        xmr_flat_vol = _make_candles(xmr_prices, vol_usd=10000.0)
+        strk_flat_vol = _make_candles(strk_prices, vol_usd=10000.0)
         now_utc = datetime(2026, 12, 23, 3, 30, 0, tzinfo=timezone.utc)
         no_vol_acts = evaluate_entries(
-            candles_by_sym={"BTC-USD": _make_candles([50000.0] * 500), "XMR-USD": xmr_flat_vol},
+            candles_by_sym={"BTC-USD": _make_candles([50000.0] * 500), "STRK-USD": strk_flat_vol},
             positions={},
             last_exit_ts={},
             equity=100000.0,
@@ -193,12 +193,12 @@ class TestGarudaBot(unittest.TestCase):
         self.assertEqual(no_vol_acts, [])
 
         # Severe BTC crash (-5% over 4h) must block entries even with volume surge
-        xmr_surge_vol = xmr_flat_vol[:-5] + [
-            Candle(c.open_time_ms, c.open, c.high, c.low, c.close, 30000.0) for c in xmr_flat_vol[-5:]
+        strk_surge_vol = strk_flat_vol[:-5] + [
+            Candle(c.open_time_ms, c.open, c.high, c.low, c.close, 30000.0) for c in strk_flat_vol[-5:]
         ]
         btc_crash = [50000.0] * 250 + [50000.0 * (1.0 - 0.00022 * i) for i in range(1, 251)]
         crash_acts = evaluate_entries(
-            candles_by_sym={"BTC-USD": _make_candles(btc_crash), "XMR-USD": xmr_surge_vol},
+            candles_by_sym={"BTC-USD": _make_candles(btc_crash), "STRK-USD": strk_surge_vol},
             positions={},
             last_exit_ts={},
             equity=100000.0,

@@ -243,12 +243,16 @@ class LiveTrader:
                 self.state.tracked.pop(sym, None)
                 self.state.last_exit_ts[sym] = now_ts
         for sym, pos in raw_positions.items():
+            entry = pos.avg_entry_price if pos.avg_entry_price > 0.0 else (pos.mark_price or 0.0)
             if sym not in self.state.tracked:
-                entry = pos.avg_entry_price if pos.avg_entry_price > 0.0 else (pos.mark_price or 0.0)
                 if entry > 0.0:
                     self.state.tracked[sym] = TrackedPosition(
                         symbol=sym, entry_price=entry, peak_price=entry, opened_ts=now_ts
                     )
+            elif entry > 0.0 and abs(self.state.tracked[sym].entry_price / entry - 1.0) > 0.05:
+                # Reconcile entry price against live venue fill price if cross-venue basis diverged
+                self.state.tracked[sym].entry_price = entry
+                self.state.tracked[sym].peak_price = max(entry, pos.mark_price or entry)
 
         # Track 12h split state
         skey = current_split_key(now_utc)
