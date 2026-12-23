@@ -251,6 +251,27 @@ class TestGarudaBot(unittest.TestCase):
             self.assertAlmostEqual(client.sells[0][1], 27.0, places=6)
             self.assertIn("LTC-USD", store.tracked)  # partial remaining stays tracked
 
+    def test_get_positions_parses_avg_cost_not_cost_basis(self) -> None:
+        from bot.predicted_client import PredictedClient
+
+        class StubClient(PredictedClient):
+            def request_json(self, method: str, path: str, payload=None, retries: int = 3) -> dict:
+                return {
+                    "items": [
+                        {
+                            "symbol": "BTC-USD",
+                            "qty": "0.29931511",
+                            "avg_cost": "46969.65",
+                            "cost_basis": "14058.72",
+                            "mark_price": "47066.9",
+                        }
+                    ]
+                }
+
+        pos = StubClient(api_key="test").get_positions()["BTC-USD"]
+        self.assertAlmostEqual(pos.avg_entry_price, 46969.65, places=2)
+        self.assertAlmostEqual(pos.mark_price or 0.0, 47066.9, places=2)
+
     def test_sandbox_entrypoint_determinism(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

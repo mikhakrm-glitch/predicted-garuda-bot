@@ -163,7 +163,7 @@ class PredictedClient:
             out[sym] = PositionSnapshot(
                 symbol=sym,
                 qty=qty,
-                avg_entry_price=float(item.get("avg_entry_price") or item.get("cost_basis") or 0.0),
+                avg_entry_price=float(item.get("avg_cost") or item.get("avg_entry_price") or 0.0),
                 mark_price=float(raw_mark) if raw_mark is not None else None,
             )
         return out
